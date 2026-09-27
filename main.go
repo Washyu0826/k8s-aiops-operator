@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+
+	v1 "ai-operator/api/v1"
+	"ai-operator/internal/controller"
+	"ai-operator/web"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+)
+
+func main() {
+	var namespace, httpAddress, probeAddress string
+	var leaderElection bool
+	flag.StringVar(&namespace, "namespace", "default", "Namespace to observe and store suggestions in")
+	flag.StringVar(&httpAddress, "http-address", "127.0.0.1:8081", "Suggestion API listen address")
+	flag.StringVar(&probeAddress, "probe-address", ":8082", "Health probe listen address")
+	flag.BoolVar(&leaderElection, "leader-elect", true, "Use a namespace-scoped leader lease")
+	logOptions := zap.Options{}
+	logOptions.BindFlags(flag.CommandLine)
+	flag.Parse()
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&logOptions)))
+	if err := run(namespace, httpAddress, probeAddress, leaderElection); err != nil {
+		ctrl.Log.Error(err, "operator stopped")
+		os.Exit(1)
+	}
+}
+
+func run(namespace, httpAddress, probeAddress string, leaderElection bool) error {
+	if namespace == "" {
+		return fmt.Errorf("namespace must not be empty")
+	}
+	config, err := ctrl.GetConfig()
+	if err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(config, ctrl.Options{
+		Cache:                   cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		Metrics:                 metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress:  probeAddress,
+		LeaderElection:          leaderElection,
+		LeaderElectionID:        "ai-operator.ai-operator.io",
+		LeaderElectionNamespace: namespace,
+	})
+	if err != nil {
+		return err
+	}
+	if err := v1.AddToScheme(mgr.GetScheme()); err != nil {
+		return err
+	}
+	clientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return err
+	}
+	if err := ctrl.NewControllerManagedBy(mgr).
+		For(&corev1.Pod{}).
+		Complete(&controller.PodReconciler{
+			Client:    mgr.GetClient(),
+			Collector: &controller.KubernetesCollector{Client: clientset},
+		}); err != nil {
+		return err
+	}
+	if err := ctrl.NewControllerManagedBy(mgr).
+		For(&v1.FixSuggestion{}).
+		Complete(&controller.SuggestionReconciler{Client: mgr.GetClient()}); err != nil {
+		return err
+	}
+	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
+		return err
+	}
+	if err := mgr.AddReadyzCheck("cache", func(request *http.Request) error {
+		ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
+		defer cancel()
+		if !mgr.GetCache().WaitForCacheSync(ctx) {
+			return fmt.Errorf("resource cache is not synchronized")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := mgr.Add(&web.Server{Address: httpAddress, Client: mgr.GetAPIReader(), Namespace: namespace}); err != nil {
+		return err
+	}
+	ctrl.Log.Info("starting advisory operator", "namespace", namespace, "diagnosis", "rules", "httpAddress", httpAddress)
+	return mgr.Start(ctrl.SetupSignalHandler())
+}

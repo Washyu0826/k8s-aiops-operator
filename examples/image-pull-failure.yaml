@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: image-pull-demo
+  namespace: default
+  labels:
+    app: ai-operator-demo
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: registry.invalid/ai-operator-demo:missing
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 50m
+          memory: 32Mi

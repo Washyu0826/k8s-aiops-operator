@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-operator
+  namespace: default
+  labels:
+    app: ai-operator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-operator
+  template:
+    metadata:
+      labels:
+        app: ai-operator
+    spec:
+      serviceAccountName: ai-operator-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: ai-operator:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - --namespace=$(POD_NAMESPACE)
+            - --http-address=:8081
+            - --probe-address=:8082
+            - --leader-elect=true
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: http
+              containerPort: 8081
+            - name: probes
+              containerPort: 8082
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            timeoutSeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            timeoutSeconds: 3
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            failureThreshold: 30
+            periodSeconds: 2
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 50m
+            limits:
+              memory: 256Mi
+              cpu: 500m
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

@@ -1,0 +1,9 @@
+.git
+.github
+bin
+operator
+*.exe
+coverage*
+*.out
+README.md
+docs

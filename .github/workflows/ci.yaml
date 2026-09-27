@@ -1,0 +1,25 @@
+name: verify
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Unit and controller tests
+        run: go test -race -coverprofile=coverage.out ./...
+      - name: Static analysis
+        run: go vet ./...
+      - name: Build container from source
+        run: docker build -t ai-operator:ci .
+      - name: Verify container entry point
+        run: docker run --rm ai-operator:ci --help

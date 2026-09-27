@@ -1,0 +1,62 @@
+package v1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+func (in *FixSuggestion) DeepCopyInto(out *FixSuggestion) {
+	*out = *in
+	in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
+	if in.Spec.Evidence != nil {
+		out.Spec.Evidence = append([]string{}, in.Spec.Evidence...)
+	}
+	out.Status.AppliedAt = in.Status.AppliedAt.DeepCopy()
+	out.Status.DiagnosedAt = in.Status.DiagnosedAt.DeepCopy()
+	if in.Status.Conditions != nil {
+		out.Status.Conditions = append([]metav1.Condition{}, in.Status.Conditions...)
+	}
+}
+
+func (in *FixSuggestion) DeepCopy() *FixSuggestion {
+	if in == nil {
+		return nil
+	}
+	out := new(FixSuggestion)
+	in.DeepCopyInto(out)
+	return out
+}
+
+func (in *FixSuggestion) DeepCopyObject() runtime.Object {
+	if copy := in.DeepCopy(); copy != nil {
+		return copy
+	}
+	return nil
+}
+
+func (in *FixSuggestionList) DeepCopyInto(out *FixSuggestionList) {
+	*out = *in
+	in.ListMeta.DeepCopyInto(&out.ListMeta)
+	if in.Items != nil {
+		out.Items = make([]FixSuggestion, len(in.Items))
+		for i := range in.Items {
+			in.Items[i].DeepCopyInto(&out.Items[i])
+		}
+	}
+}
+
+func (in *FixSuggestionList) DeepCopy() *FixSuggestionList {
+	if in == nil {
+		return nil
+	}
+	out := new(FixSuggestionList)
+	in.DeepCopyInto(out)
+	return out
+}
+
+func (in *FixSuggestionList) DeepCopyObject() runtime.Object {
+	if copy := in.DeepCopy(); copy != nil {
+		return copy
+	}
+	return nil
+}

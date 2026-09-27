@@ -1,0 +1,6 @@
+/bin/
+/operator
+*.exe
+/coverage*
+*.test
+*.out
