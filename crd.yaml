@@ -60,6 +60,38 @@ spec:
                 diagnosedAt:
                   type: string
                   format: date-time
+                rejectedReason:
+                  type: string
+                executedAt:
+                  type: string
+                  format: date-time
+                verifyDeadline:
+                  type: string
+                  format: date-time
+                approval:
+                  type: object
+                  properties:
+                    image:
+                      type: string
+                    by:
+                      type: string
+                    at:
+                      type: string
+                      format: date-time
+                target:
+                  type: object
+                  properties:
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    namespace:
+                      type: string
+                    uid:
+                      type: string
+                    generation:
+                      type: integer
+                      format: int64
                 conditions:
                   type: array
                   x-kubernetes-list-type: map
@@ -98,6 +130,9 @@ spec:
         - name: Source
           type: string
           jsonPath: .spec.source
+        - name: Approved-Image
+          type: string
+          jsonPath: .status.approval.image
         - name: Age
           type: date
           jsonPath: .metadata.creationTimestamp

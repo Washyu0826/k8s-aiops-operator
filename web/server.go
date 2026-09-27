@@ -11,8 +11,14 @@ import (
 )
 
 type Server struct {
-	Address   string
-	Client    client.Reader
+	Address string
+	// Client is used for reads and is expected to bypass the informer cache
+	// so the list/index views never show stale data.
+	Client client.Reader
+	// Writer is used for the approve/reject status transitions. It goes
+	// through the cached client; Patch/Update always hit the API server
+	// directly regardless of cache, so this does not reintroduce staleness.
+	Writer    client.Client
 	Namespace string
 }
 
@@ -20,7 +26,10 @@ func (s *Server) NeedLeaderElection() bool { return false }
 
 func (s *Server) Start(ctx context.Context) error {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", IndexHandler(s.Client, s.Namespace))
 	mux.HandleFunc("/suggestions", ListSuggestionsHandler(s.Client, s.Namespace))
+	mux.HandleFunc("POST /suggestions/{name}/approve", ApproveHandler(s.Writer, s.Namespace))
+	mux.HandleFunc("POST /suggestions/{name}/reject", RejectHandler(s.Writer, s.Namespace))
 	server := &http.Server{
 		Addr: s.Address, Handler: mux,
 		ReadHeaderTimeout: 5 * time.Second,

@@ -15,6 +15,8 @@ func TestDeepCopyDoesNotMutateCachedObjects(t *testing.T) {
 		Status: FixSuggestionStatus{
 			AppliedAt: &now, DiagnosedAt: now.DeepCopy(),
 			Conditions: []metav1.Condition{{Message: "original"}},
+			Approval:   &ApprovalInfo{Image: "original", At: now.DeepCopy()},
+			Target:     &RemediationTarget{Name: "original"},
 		},
 	}}}
 	copy := original.DeepCopyObject().(*FixSuggestionList)
@@ -23,8 +25,14 @@ func TestDeepCopyDoesNotMutateCachedObjects(t *testing.T) {
 	copy.Items[0].Status.Conditions[0].Message = "changed"
 	copy.Items[0].Status.AppliedAt.Time = now.Add(time.Hour)
 	copy.Items[0].Status.DiagnosedAt.Time = now.Add(time.Hour)
+	copy.Items[0].Status.Approval.Image = "changed"
+	copy.Items[0].Status.Approval.At.Time = now.Add(time.Hour)
+	copy.Items[0].Status.Target.Name = "changed"
 	item := original.Items[0]
 	if item.Labels["owner"] != "original" || item.Spec.Evidence[0] != "original" || item.Status.Conditions[0].Message != "original" || !item.Status.AppliedAt.Equal(&now) || !item.Status.DiagnosedAt.Equal(&now) {
 		t.Fatal("deep copy shares mutable state with the original")
+	}
+	if item.Status.Approval.Image != "original" || !item.Status.Approval.At.Equal(&now) || item.Status.Target.Name != "original" {
+		t.Fatal("deep copy shares mutable state with the original approval/target")
 	}
 }

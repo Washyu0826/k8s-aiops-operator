@@ -19,6 +19,15 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["get", "list", "watch", "create", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    # update/patch are scoped by RBAC to this namespace only; the controller
+    # additionally re-verifies the failure and re-checks resourceVersion
+    # (optimistic concurrency) immediately before every mutation.
+    verbs: ["get", "list", "watch", "update", "patch"]
   - apiGroups: ["ai-operator.io"]
     resources: ["fixsuggestions"]
     verbs: ["create", "get", "list", "watch"]

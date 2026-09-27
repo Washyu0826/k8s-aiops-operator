@@ -65,6 +65,7 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool) error
 		return err
 	}
 	if err := ctrl.NewControllerManagedBy(mgr).
+		Named("pod-detection").
 		For(&corev1.Pod{}).
 		Complete(&controller.PodReconciler{
 			Client:    mgr.GetClient(),
@@ -73,8 +74,15 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool) error
 		return err
 	}
 	if err := ctrl.NewControllerManagedBy(mgr).
+		Named("fixsuggestion-status").
 		For(&v1.FixSuggestion{}).
 		Complete(&controller.SuggestionReconciler{Client: mgr.GetClient()}); err != nil {
+		return err
+	}
+	if err := ctrl.NewControllerManagedBy(mgr).
+		Named("fixsuggestion-remediation").
+		For(&v1.FixSuggestion{}).
+		Complete(&controller.RemediationReconciler{Client: mgr.GetClient()}); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
@@ -90,7 +98,7 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool) error
 	}); err != nil {
 		return err
 	}
-	if err := mgr.Add(&web.Server{Address: httpAddress, Client: mgr.GetAPIReader(), Namespace: namespace}); err != nil {
+	if err := mgr.Add(&web.Server{Address: httpAddress, Client: mgr.GetAPIReader(), Writer: mgr.GetClient(), Namespace: namespace}); err != nil {
 		return err
 	}
 	ctrl.Log.Info("starting advisory operator", "namespace", namespace, "diagnosis", "rules", "httpAddress", httpAddress)

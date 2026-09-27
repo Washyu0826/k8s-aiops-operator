@@ -1,8 +1,10 @@
 # AI Operator
 
-A Go-based Kubernetes operator that observes Pod failures and records reviewable
-`FixSuggestion` resources. This release is a **rule-based, advisory-only baseline**:
-it does not call an LLM, delete Pods, change workloads, or report a repair as successful.
+A Go-based Kubernetes operator that observes Pod failures, records reviewable
+`FixSuggestion` resources, and — only after a human approves a specific,
+verified parameter (e.g. an image reference) — executes exactly one bounded,
+verified remediation action. Diagnosis is currently **rule-based**: it does
+not call an LLM yet (see [the roadmap](docs/ROADMAP.md) for that plan).
 
 ## What works
 
@@ -16,8 +18,19 @@ it does not call an LLM, delete Pods, change workloads, or report a repair as su
   not create another suggestion for the same fingerprint.
 - Reconciles suggestion status separately, so an interrupted create/status sequence
   can recover even if the original Pod has disappeared.
+- Persists a fault-handling state machine per suggestion (`Proposed` → `Approved`/
+  `Rejected` → `Executing` → `Verifying` → `Resolved`/`Failed`) that survives an
+  operator restart: it resumes from live cluster state instead of in-memory state.
+- Supports one controlled remediation action end to end: `fix_image`. A human
+  reviews the evidence in the web UI and supplies the exact image reference to
+  apply; the operator resolves the Pod's owning Deployment, re-confirms the
+  failure and Pod identity are still current, patches only that container's
+  image, then polls the Deployment's own rollout status (not just "the PATCH
+  returned 200") before marking the suggestion `Resolved` or `Failed`.
+  A bare Pod with no Deployment owner, or a failure that already cleared,
+  cause the operator to abstain rather than guess.
 - Uses namespace-scoped RBAC, leader election, health probes, graceful shutdown,
-  a non-root container, and a paginated JSON API.
+  a non-root container, and a paginated JSON API plus a minimal HTML review page.
 
 ## Architecture
 
@@ -27,15 +40,21 @@ flowchart LR
     D --> F[Check durable fingerprint]
     F --> E[Collect bounded evidence]
     E --> R[Rule diagnosis]
-    R --> C[Create FixSuggestion]
-    C --> S[Suggestion controller]
-    S --> T[Proposed status]
-    C --> A[Read-only JSON API]
+    R --> C[Create FixSuggestion: Proposed]
+    C --> UI[Web review UI]
+    UI -->|approve with image| AP[Approved]
+    UI -->|reject| RJ[Rejected, terminal]
+    AP --> EX[Executing: patch Deployment image]
+    EX --> V[Verifying: poll rollout status]
+    V -->|ready before deadline| OK[Resolved]
+    V -->|timeout / ProgressDeadlineExceeded| FA[Failed]
 ```
 
-`main.go` wires the manager. `internal/controller` owns observation and status
-reconciliation. `ai` currently contains only deterministic diagnostic rules.
-`api/v1` defines the CRD types and deep-copy implementations. `web` serves the API.
+`main.go` wires the manager and three controllers: `PodReconciler` (detection),
+`SuggestionReconciler` (Proposed status), and `RemediationReconciler` (Approved →
+Executing → Verifying → terminal). `ai` currently contains only deterministic
+diagnostic rules. `api/v1` defines the CRD types and deep-copy implementations.
+`web` serves the JSON API, the HTML review page, and the approve/reject endpoints.
 
 ## Build and test
 
@@ -76,19 +95,46 @@ A suggestion should appear with `source: rules`, `phase: Proposed`, and
 that Pod and container. The original Pod must remain present with the same UID.
 Its failure is intentional and will not be repaired by this release.
 
-Inspect the result and open the API in a second terminal:
+Inspect the result and open the review UI in a second terminal:
 
 ```sh
 kubectl --context kind-ai-operator-demo get fixsuggestions -o yaml
 kubectl --context kind-ai-operator-demo port-forward deployment/ai-operator 8081:8081
 ```
 
-Then open `http://127.0.0.1:8081/suggestions`.
-Use a different local port if 8081 is occupied, for example `8083:8081`.
+Then open `http://127.0.0.1:8081/` (the review page) or `http://127.0.0.1:8081/suggestions`
+(the JSON API). Use a different local port if 8081 is occupied, for example `8083:8081`.
 
-The API has no application authentication. It is intended for trusted internal
+The API/UI has no application authentication. It is intended for trusted internal
 access through Kubernetes-authorized port forwarding; do not publish it through
 an unauthenticated public ingress. Local execution binds the API to loopback.
+
+### Demo: approve a real fix and watch it verify
+
+`image-pull-failure.yaml` above is a bare Pod with no owner — a deliberate
+**negative case**: the operator can only detect and diagnose it, never patch it,
+because there is no Deployment to safely mutate. To see the full
+Approved → Executing → Verifying → Resolved path, apply the Deployment-owned
+demo case instead:
+
+```sh
+kubectl --context kind-ai-operator-demo apply -f examples/deployment-bad-image.yaml
+kubectl --context kind-ai-operator-demo get fixsuggestions -w
+```
+
+Once a `Proposed` suggestion appears for `web-bad-image`, open the review page,
+enter a real, pullable image reference (e.g. `nginx:1.27`) in the Approve form,
+and submit. Watch the phase progress with:
+
+```sh
+kubectl --context kind-ai-operator-demo get fixsuggestion -w -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,MESSAGE:.status.message
+kubectl --context kind-ai-operator-demo rollout status deployment/web-bad-image
+```
+
+It should reach `Resolved` once the new Pod is `Ready`. The original
+suggestion's fingerprint is tied to the old (now-replaced) Pod's UID, so it
+stays `Resolved` permanently; a rollout to the broken image afterward would
+create a new Pod with a new UID, and therefore a new, independent suggestion.
 
 ## API and configuration
 
@@ -101,6 +147,13 @@ an unauthenticated public ingress. Local execution binds the API to loopback.
 For another page, pass the URL-encoded token as `?continue=...`. An expired token
 returns HTTP 410; restart from the first page. Requests for another namespace are
 rejected. Other HTTP methods return 405. This replaces the prototype's bare array.
+
+`GET /` renders the HTML review page. `POST /suggestions/{name}/approve` (form
+fields `image`, `approvedBy`) moves a `Proposed` suggestion to `Approved`;
+`POST /suggestions/{name}/reject` (form field `reason`) moves it to the terminal
+`Rejected` phase. Both return 409 if the suggestion is no longer `Proposed`
+(already decided, or already picked up by the remediation controller), and 400
+if `fix_image` is approved without an image reference.
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
@@ -135,18 +188,28 @@ Deployment. Use immutable version tags/digests for shared deployments.
 ## Current limits and next milestones
 
 `Proposed` is a historical diagnosis, not a statement that the Pod is still faulty
-or has recovered. Suggestions are not automatically expired or garbage-collected.
-The same failure recurring on the same Pod UID remains one record; a replacement
-Pod UID creates a new record. Workload-level incident grouping and distinct fault
-episodes are planned. Evidence is captured once; a collection failure is recorded
-as a warning and does not prevent a status-based diagnosis.
+or has recovered — the remediation controller re-checks this itself before acting.
+Suggestions are not automatically expired or garbage-collected. The same failure
+recurring on the same Pod UID remains one record; a replacement Pod UID creates a
+new record. Workload-level incident grouping across Pod replacements (e.g. an
+entire rollout retrying the same bad image) is not implemented yet — each Pod UID
+gets its own suggestion and its own approval, even if the root cause is shared.
+
+Only `fix_image` has an executor, and only for Pods owned (via ReplicaSet) by a
+Deployment; StatefulSets, DaemonSets, and bare Pods are correctly refused, not
+guessed at. There is no automatic rollback on a failed verification — a `Failed`
+suggestion requires a human to intervene; the ROADMAP's "rollback only against the
+expected revision" is deliberately deferred rather than half-implemented. Each
+suggestion gets exactly one execution attempt; there is no retry/cooldown budget
+for re-attempting after a `Failed` remediation.
 
 The rules consume structured status. Logs/events are collected for the future
 diagnostic interface, but this release records only their availability and does
 not claim to infer a root cause from their contents. OOMKilled does not establish
-that increasing a container limit is appropriate. All proposed actions require
-human investigation and have no executor in this release.
+that increasing a container limit is appropriate — `increase_memory` has no
+executor yet, only `fix_image` does.
 
-Next: workload-level incidents and lifecycle state; one bounded, approved repair
-with post-change verification; then an optional LLM provider and a fault benchmark.
-See [the development roadmap](docs/ROADMAP.md) for acceptance criteria.
+Next: workload-level incident grouping across Pod replacements; an optional LLM
+diagnosis provider behind the existing rule-based interface; then a reproducible
+fault benchmark comparing rule-only vs. LLM-assisted diagnosis. See
+[the development roadmap](docs/ROADMAP.md) for acceptance criteria.

@@ -13,8 +13,19 @@ func (in *FixSuggestion) DeepCopyInto(out *FixSuggestion) {
 	}
 	out.Status.AppliedAt = in.Status.AppliedAt.DeepCopy()
 	out.Status.DiagnosedAt = in.Status.DiagnosedAt.DeepCopy()
+	out.Status.VerifyDeadline = in.Status.VerifyDeadline.DeepCopy()
+	out.Status.ExecutedAt = in.Status.ExecutedAt.DeepCopy()
 	if in.Status.Conditions != nil {
 		out.Status.Conditions = append([]metav1.Condition{}, in.Status.Conditions...)
+	}
+	if in.Status.Approval != nil {
+		approval := *in.Status.Approval
+		approval.At = in.Status.Approval.At.DeepCopy()
+		out.Status.Approval = &approval
+	}
+	if in.Status.Target != nil {
+		target := *in.Status.Target
+		out.Status.Target = &target
 	}
 }
 

@@ -2,28 +2,60 @@
 
 ## 1. Reproducible advisory baseline
 
-- Source compiles; custom objects implement runtime.Object correctly.
-- Source-built Linux container, namespace RBAC, probes, leader lease, CI.
-- Persistent suggestion identity and independent status reconciliation.
-- Tests for duplicate observation, retryable API failures, status recovery, OOM
-  evidence, init containers, bounded previous logs, and API scope/cancellation.
-- Acceptance: the image-pull example produces one Proposed suggestion and does
-  not mutate the failing Pod. Run this in an isolated real cluster in addition to
-  unit tests; fake clients do not validate RBAC, CRD pruning, or scheduling.
+Status: **done** (unit/fake-client level; still needs a real-cluster run, see below).
+
+- [x] Source compiles; custom objects implement runtime.Object correctly.
+- [x] Source-built Linux container, namespace RBAC, probes, leader lease, CI.
+- [x] Persistent suggestion identity and independent status reconciliation.
+- [x] Tests for duplicate observation, retryable API failures, status recovery, OOM
+      evidence, init containers, bounded previous logs, and API scope/cancellation.
+- [ ] Acceptance: the image-pull example produces one Proposed suggestion and does
+      not mutate the failing Pod, run in an isolated real cluster (kind/minikube),
+      not just fake clients. NOT YET VERIFIED against a live cluster in this repo's
+      history — do this before treating Phase 1/2 as fully proven, since fake
+      clients do not validate RBAC, CRD pruning, admission, or scheduling.
 
 ## 2. One complete controlled repair
 
-- Resolve owner chains and group incidents by workload UID, rollout revision,
-  container, and failure fingerprint. Keep separate failure episodes.
-- Persist Detected, Diagnosing, Proposed, Approved, Executing, Verifying, Resolved,
-  Failed, and rollback states. Use optimistic concurrency for transitions.
-- Start with an explicit image change to a user-approved, verified image reference.
-- Recheck target UID/revision and incident state immediately before the mutation.
-- Persist attempt IDs, cooldowns, and attempt budgets outside the affected Pod.
-- Verify rollout and sustained readiness, then record results. A successful PATCH
-  is not a successful repair. On conflict, stop rather than overwrite user changes.
-- Acceptance: controller restart/repeated events do not execute twice; validation
-  failure is observable; rollback only runs against the expected revision.
+Status: **core path done** (`fix_image` only); grouping/rollback explicitly deferred (see below).
+
+- [x] Resolve the owner chain (Pod -> ReplicaSet -> Deployment) at execution time;
+      refuse (fail closed) for any workload kind that doesn't resolve to a Deployment.
+- [ ] Group incidents by workload UID/rollout revision across Pod replacements.
+      Not implemented: each Pod UID still gets its own suggestion. Grouping is the
+      next milestone below, not part of this phase's "done" set.
+- [x] Persist Proposed, Approved, Rejected, Executing, Verifying, Resolved, Failed.
+      Use optimistic concurrency (`MergeFromWithOptimisticLock`) for every status
+      transition. Rollback state is intentionally NOT implemented (see below).
+- [x] Start with an explicit image change to a human-approved, verified image
+      reference (`ApprovalInfo.Image`, entered via the web review UI, never
+      invented by the operator).
+- [x] Recheck Pod UID, the diagnosed failure, and the container's live image
+      immediately before mutating anything, and again on every re-entry into
+      `execute()` (crash/restart safe: re-checks before ever re-patching).
+- [ ] Persist attempt IDs, cooldowns, and attempt budgets. Not implemented: each
+      suggestion gets exactly one execution attempt; a `Failed` remediation
+      requires a new human decision, it is not automatically retried. This is a
+      deliberate scope cut, not an oversight — see README "Current limits".
+- [x] Verify rollout and sustained readiness (`ObservedGeneration`, `UpdatedReplicas`,
+      `ReadyReplicas`, and the Deployment's own `ProgressDeadlineExceeded`
+      condition) before declaring `Resolved`. A successful PATCH alone never marks
+      `Resolved`. On an Update conflict, the reconciler backs off and re-reads
+      rather than overwriting a concurrent change.
+- [ ] Rollback on failure. Not implemented. A `Failed` suggestion is terminal and
+      left for a human; automatic rollback against "the expected revision" needs
+      more design (what counts as a safe revision to roll back to when another
+      actor may have since changed the Deployment) than this phase's time budget
+      allowed. Tracked as follow-up work, not silently skipped.
+- Acceptance (met): controller restart/repeated reconciles do not execute twice
+  (`TestExecuteResumingFromExecutingDoesNotDoublePatch`); an unowned Pod or a
+  cleared failure fails closed/abstains rather than guessing
+  (`TestExecuteFailsWhenPodHasNoDeploymentOwner`,
+  `TestExecuteAbstainsWhenFailureNoLongerObserved`); a missed rollout deadline or
+  an explicit `ProgressDeadlineExceeded` both fail rather than hang
+  (`TestVerifyFailsAfterDeadline`, `TestVerifyFailsOnProgressDeadlineExceeded`).
+  Acceptance NOT met: "rollback only runs against the expected revision" — there
+  is no rollback at all yet.
 
 ## 3. Evidence-based AI assistance
 

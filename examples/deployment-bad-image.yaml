@@ -1,0 +1,33 @@
+# Positive demo case: a Deployment-managed Pod with a bad image tag.
+# The operator can resolve the Pod -> ReplicaSet -> Deployment owner chain,
+# so once a human approves a verified image, the remediation controller can
+# patch the Deployment and verify the rollout. Contrast with
+# image-pull-failure.yaml, a bare Pod with no owner: that one is the
+# negative case where the operator must abstain and ask for manual action.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-bad-image
+  namespace: default
+  labels:
+    app: ai-operator-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web-bad-image
+  template:
+    metadata:
+      labels:
+        app: web-bad-image
+    spec:
+      containers:
+        - name: app
+          image: registry.invalid/ai-operator-demo:missing
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
