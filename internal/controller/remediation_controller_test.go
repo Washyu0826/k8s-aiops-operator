@@ -62,8 +62,8 @@ func approvedSuggestion(podUID string) *v1.FixSuggestion {
 	return &v1.FixSuggestion{
 		ObjectMeta: metav1.ObjectMeta{Name: "fix-1", Namespace: "default", Labels: map[string]string{ManagedByLabel: ManagedByValue}},
 		Spec: v1.FixSuggestionSpec{
-			Problem: "bad image", Action: "fix_image", Reason: "ImagePullFailure",
-			PodName: "web-pod", PodNamespace: "default", PodUID: podUID, ContainerName: "app",
+			Problem: "bad image", Action: "fix_image", Reason: "Kubernetes reported ImagePullBackOff or ErrImagePull.",
+			PodName: "web-pod", PodNamespace: "default", PodUID: podUID, ContainerName: "app", FailureReason: "ImagePullFailure",
 		},
 		Status: v1.FixSuggestionStatus{
 			Phase:    v1.PhaseApproved,
@@ -197,6 +197,35 @@ func TestExecuteFailsWhenPodIdentityChanged(t *testing.T) {
 	}
 	if got.Status.Phase != v1.PhaseFailed {
 		t.Fatalf("expected identity mismatch to fail closed, got %s", got.Status.Phase)
+	}
+}
+
+func TestExecuteFailsWithoutFailureCode(t *testing.T) {
+	ctx := context.Background()
+	deployment := deploymentFixture("default", "web", 1, "registry.invalid/bad:missing")
+	rs := replicaSetFixture("default", "web-rs", "web", "deploy-1")
+	pod := podOwnedBy("default", "web-pod", "pod-1", "web-rs", "ErrImagePull")
+	fix := approvedSuggestion("pod-1")
+	fix.Spec.FailureReason = ""
+	c := testClient(t, deployment, rs, pod, fix)
+	r := &RemediationReconciler{Client: c}
+
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
+		t.Fatal(err)
+	}
+	got := &v1.FixSuggestion{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != v1.PhaseFailed {
+		t.Fatalf("expected a missing failure code to fail closed, got %s", got.Status.Phase)
+	}
+	unchanged := &appsv1.Deployment{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(deployment), unchanged); err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.Spec.Template.Spec.Containers[0].Image != "registry.invalid/bad:missing" {
+		t.Fatal("Deployment was mutated without a verifiable failure code")
 	}
 }
 

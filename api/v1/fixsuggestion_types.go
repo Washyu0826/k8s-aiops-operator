@@ -5,14 +5,17 @@ import (
 )
 
 type FixSuggestionSpec struct {
-	Problem       string   `json:"problem"`
-	Reason        string   `json:"reason"`
-	Suggestion    string   `json:"suggestion"`
-	Action        string   `json:"action"`
-	PodName       string   `json:"podName"`
-	PodNamespace  string   `json:"podNamespace"`
-	PodUID        string   `json:"podUID,omitempty"`
-	ContainerName string   `json:"containerName,omitempty"`
+	Problem       string `json:"problem"`
+	Reason        string `json:"reason"`
+	Suggestion    string `json:"suggestion"`
+	Action        string `json:"action"`
+	PodName       string `json:"podName"`
+	PodNamespace  string `json:"podNamespace"`
+	PodUID        string `json:"podUID,omitempty"`
+	ContainerName string `json:"containerName,omitempty"`
+	// FailureReason is the machine-readable failure code from detection (e.g.
+	// ImagePullFailure). Reason is human-readable prose and must not be matched.
+	FailureReason string   `json:"failureReason,omitempty"`
 	Fingerprint   string   `json:"fingerprint,omitempty"`
 	Source        string   `json:"source,omitempty"`
 	Evidence      []string `json:"evidence,omitempty"`

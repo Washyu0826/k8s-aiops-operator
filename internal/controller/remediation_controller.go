@@ -77,7 +77,10 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 	if string(pod.UID) != fix.Spec.PodUID {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the Pod identity changed since diagnosis; this suggestion is stale, create a new one")
 	}
-	if !hasMatchingFailure(pod, fix.Spec.ContainerName, fix.Spec.Reason) {
+	if fix.Spec.FailureReason == "" {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the suggestion has no failure code to re-verify against; handle manually")
+	}
+	if !hasMatchingFailure(pod, fix.Spec.ContainerName, fix.Spec.FailureReason) {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseResolved, "the diagnosed failure is no longer observed; no action was taken")
 	}
 

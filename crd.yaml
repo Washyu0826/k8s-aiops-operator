@@ -31,6 +31,8 @@ spec:
                   type: string
                 containerName:
                   type: string
+                failureReason:
+                  type: string
                 fingerprint:
                   type: string
                   pattern: '^[a-f0-9]{64}$'

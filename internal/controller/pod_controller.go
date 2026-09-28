@@ -78,7 +78,7 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 				Problem: advice.Problem, Reason: advice.Reason,
 				Suggestion: advice.Suggestion, Action: advice.Action,
 				PodName: pod.Name, PodNamespace: pod.Namespace, PodUID: string(pod.UID),
-				ContainerName: failure.Container, Fingerprint: fingerprint, Source: "rules",
+				ContainerName: failure.Container, FailureReason: failure.Reason, Fingerprint: fingerprint, Source: "rules",
 				Evidence: append(advice.Evidence, evidence.Warnings...),
 			},
 		}
