@@ -1,0 +1,17 @@
+id: "034-memory-request-impossible"
+split: "dev"
+category: "scheduling"
+title: "Pod constraints prevent scheduling"
+workloadKind: "Deployment"
+detected: true
+failureReason: "Unschedulable"
+rootCause: "insufficient_resources"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "Insufficient memory"
+nativeRecovery: "never"
+reviewed: false
+notes: "The intentionally excessive request is the resource-budget exception. The cluster must have less than 1000000 allocatable CPU cores and 1Pi allocatable memory on every node. No allocation occurs because scheduling fails. Observe PodScheduled=False/Unschedulable; quota/admission rejection makes the run inconclusive."

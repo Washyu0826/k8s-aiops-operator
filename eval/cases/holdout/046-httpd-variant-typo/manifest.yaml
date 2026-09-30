@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "046-httpd-variant-typo"
+  labels:
+    eval.aiops/case: "046-httpd-variant-typo"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "046-httpd-variant-typo"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "046-httpd-variant-typo"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "docker.io/library/httpd:2.4.62-alpineee"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          imagePullPolicy: "Always"

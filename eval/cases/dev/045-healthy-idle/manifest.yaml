@@ -1,0 +1,32 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "045-healthy-idle"
+  labels:
+    eval.aiops/case: "045-healthy-idle"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "045-healthy-idle"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "045-healthy-idle"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "echo 'healthy idle worker'; exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"

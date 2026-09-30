@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "009-alpine-release-typo"
+  labels:
+    eval.aiops/case: "009-alpine-release-typo"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "009-alpine-release-typo"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "009-alpine-release-typo"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "alpine:3.200.3-eval"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          imagePullPolicy: "Always"

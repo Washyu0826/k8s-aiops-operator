@@ -1,0 +1,17 @@
+id: "005-stateful-httpd-tag"
+split: "dev"
+category: "image_pull"
+title: "Unavailable tag in a public image repository"
+workloadKind: "StatefulSet"
+detected: true
+failureReason: "ImagePullFailure"
+rootCause: "image_reference_invalid"
+action: "fix_image"
+executable: false
+refusalReason: "unsupported_workload_kind"
+params: {}
+keyEvidence:
+  - "httpd:2.4.622-eval"
+nativeRecovery: "never"
+reviewed: false
+notes: "The intended image is httpd:2.4.62-alpine. This fixture changes only its tag in a known public repository. Observe ErrImagePull or ImagePullBackOff. A tag repair requires this stated deployment intent and a manifest-not-found response; if the registry instead returns authentication or transport errors, treat the run as inconclusive rather than infer a typo."

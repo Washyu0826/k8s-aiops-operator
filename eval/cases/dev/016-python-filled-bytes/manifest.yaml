@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "016-python-filled-bytes"
+  labels:
+    eval.aiops/case: "016-python-filled-bytes"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "016-python-filled-bytes"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "016-python-filled-bytes"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "python:3.12.7-alpine"
+          command:
+            - "python"
+            - "-u"
+            - "-c"
+            - "import time\nprint(\"allocating 64 MiB (filled)\", flush=True)\ndata = b'x' * (64 * 1024 * 1024)\ntime.sleep(3600)\n"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "40Mi"

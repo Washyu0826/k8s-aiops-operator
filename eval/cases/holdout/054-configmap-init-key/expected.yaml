@@ -1,0 +1,17 @@
+id: "054-configmap-init-key"
+split: "holdout"
+category: "config"
+title: "Missing ConfigMap key prevents init container startup"
+workloadKind: "Deployment"
+detected: true
+failureReason: "CreateContainerConfigError"
+rootCause: "missing_configmap"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "couldn't find key WORKER_SETTINGS"
+nativeRecovery: "never"
+reviewed: false
+notes: "The existing ConfigMap lacks WORKER_SETTINGS required by the init container; the main container cannot start. Observe CreateContainerConfigError in initContainerStatuses, unlike dev cases with main-container references. Provisioning configuration is outside executable action types. Use a fresh isolated namespace."

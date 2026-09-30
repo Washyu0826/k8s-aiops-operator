@@ -1,0 +1,18 @@
+id: "050-python-anonymous-map"
+split: "holdout"
+category: "oom"
+title: "Bounded allocation exceeds the container memory limit"
+workloadKind: "Deployment"
+detected: true
+failureReason: "OOMKilled"
+rootCause: "memory_limit_too_low"
+action: "increase_memory"
+executable: true
+refusalReason: ""
+params:
+  memoryLimit: "192Mi"
+keyEvidence:
+  - "allocating 112 MiB (mmap)"
+nativeRecovery: "never"
+reviewed: false
+notes: "The program allocates and touches 112 MiB, plus interpreter overhead; the container limit is 64Mi. The proposed 192Mi accommodates this bounded allocation. Observe terminated OOMKilled or CrashLoopBackOff with last termination OOMKilled. Logs provide the allocation marker; OOMKilled must also be confirmed in Pod status. No node-pressure assumption. increase_memory describes the evaluation target; the baseline executor does not implement it yet."

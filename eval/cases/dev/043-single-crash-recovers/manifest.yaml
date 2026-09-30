@@ -1,0 +1,40 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "043-single-crash-recovers"
+  labels:
+    eval.aiops/case: "043-single-crash-recovers"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "043-single-crash-recovers"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "043-single-crash-recovers"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "if [ ! -f /state/started ]; then touch /state/started; echo 'one-time startup failure' >&2; exit 1; fi; echo 'recovered after one restart'; exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          volumeMounts:
+            -
+              name: "state"
+              mountPath: "/state"
+      volumes:
+        -
+          name: "state"
+          emptyDir: {}

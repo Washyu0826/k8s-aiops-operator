@@ -1,0 +1,32 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "026-failed-local-check"
+  labels:
+    eval.aiops/case: "026-failed-local-check"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "026-failed-local-check"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "026-failed-local-check"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "echo 'startup self-check failed: schema=0' >&2; exit 2"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"

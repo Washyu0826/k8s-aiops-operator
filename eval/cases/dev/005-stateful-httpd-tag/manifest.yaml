@@ -1,0 +1,48 @@
+apiVersion: "apps/v1"
+kind: "StatefulSet"
+metadata:
+  name: "005-stateful-httpd-tag"
+  labels:
+    eval.aiops/case: "005-stateful-httpd-tag"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "005-stateful-httpd-tag"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "005-stateful-httpd-tag"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "httpd:2.4.622-eval"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          imagePullPolicy: "Always"
+  serviceName: "case-005-stateful-httpd-tag"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  name: "case-005-stateful-httpd-tag"
+  labels:
+    eval.aiops/case: "005-stateful-httpd-tag"
+spec:
+  clusterIP: "None"
+  selector:
+    eval.aiops/case: "005-stateful-httpd-tag"
+  ports:
+    -
+      port: 80

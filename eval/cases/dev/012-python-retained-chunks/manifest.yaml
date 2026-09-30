@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "012-python-retained-chunks"
+  labels:
+    eval.aiops/case: "012-python-retained-chunks"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "012-python-retained-chunks"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "012-python-retained-chunks"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "python:3.12.7-alpine"
+          command:
+            - "python"
+            - "-u"
+            - "-c"
+            - "import time\nprint(\"allocating 64 MiB (chunks)\", flush=True)\ndata = [bytearray(8 * 1024 * 1024) for _ in range(8)]\nfor chunk in data:\n    for i in range(0, len(chunk), 4096):\n        chunk[i] = 1\ntime.sleep(3600)\n"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "32Mi"

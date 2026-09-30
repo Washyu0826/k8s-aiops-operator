@@ -1,0 +1,37 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "032-missing-secret-envfrom"
+  labels:
+    eval.aiops/case: "032-missing-secret-envfrom"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "032-missing-secret-envfrom"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "032-missing-secret-envfrom"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          envFrom:
+            -
+              secretRef:
+                name: "032-missing-secret-envfrom-settings"
+                optional: false

@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "008-nginx-version-typo"
+  labels:
+    eval.aiops/case: "008-nginx-version-typo"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "008-nginx-version-typo"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "008-nginx-version-typo"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "nginx:1.277-alpine-eval"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          imagePullPolicy: "Always"

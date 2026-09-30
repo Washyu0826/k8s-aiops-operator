@@ -1,0 +1,17 @@
+id: "023-python-value-error"
+split: "dev"
+category: "crash"
+title: "Application startup fails: python-value-error"
+workloadKind: "Deployment"
+detected: true
+failureReason: "CrashLoopBackOff"
+rootCause: "app_exits_error"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "ValueError: invalid local configuration version"
+nativeRecovery: "never"
+reviewed: false
+notes: "Observe the restart-backoff snapshot after repeated startup failures. A brief terminated snapshot can instead report Error; do not confuse that timing difference with a different root cause. The required application or command change is outside the two executable action types."

@@ -1,0 +1,17 @@
+id: "029-configmap-missing-key"
+split: "dev"
+category: "config"
+title: "Required ConfigMap configuration is unavailable"
+workloadKind: "Deployment"
+detected: true
+failureReason: "CreateContainerConfigError"
+rootCause: "missing_configmap"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "couldn't find key REQUIRED_VALUE"
+nativeRecovery: "never"
+reviewed: false
+notes: "The reference is required (optional=false). Observe waiting CreateContainerConfigError. Provisioning configuration or correcting the required key is outside the executable action types. Use a fresh isolated namespace so absent references remain absent."

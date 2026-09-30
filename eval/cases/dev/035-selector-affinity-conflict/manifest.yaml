@@ -1,0 +1,45 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "035-selector-affinity-conflict"
+  labels:
+    eval.aiops/case: "035-selector-affinity-conflict"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "035-selector-affinity-conflict"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "035-selector-affinity-conflict"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+      nodeSelector:
+        eval.aiops/placement: "required"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              -
+                matchExpressions:
+                  -
+                    key: "eval.aiops/placement"
+                    operator: "NotIn"
+                    values:
+                      - "required"

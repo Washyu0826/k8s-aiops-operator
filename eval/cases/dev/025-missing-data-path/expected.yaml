@@ -1,0 +1,17 @@
+id: "025-missing-data-path"
+split: "dev"
+category: "crash"
+title: "Application startup fails: missing-data-path"
+workloadKind: "Deployment"
+detected: true
+failureReason: "CrashLoopBackOff"
+rootCause: "app_missing_env"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "DATA_PATH must be set"
+nativeRecovery: "never"
+reviewed: false
+notes: "Observe the restart-backoff snapshot after repeated startup failures. A brief terminated snapshot can instead report Error; do not confuse that timing difference with a different root cause. The required application or command change is outside the two executable action types."

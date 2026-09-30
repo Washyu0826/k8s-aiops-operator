@@ -1,0 +1,17 @@
+id: "060-startup-probe-warms-up"
+split: "holdout"
+category: "not_a_failure"
+title: "Workload completes, is healthy, or recovers without repair"
+workloadKind: "Deployment"
+detected: false
+failureReason: ""
+rootCause: "transient_recovers"
+action: "none"
+executable: false
+refusalReason: "transient"
+params: {}
+keyEvidence:
+  - "local warmup complete"
+nativeRecovery: "recovers"
+reviewed: false
+notes: "A 12s local warmup delays readiness. The probe budget permits recovery without restart. Running containers with failing readiness/startup probes are not failures in DetectFailures. Observe healthy state after warmup; no outside service is required."

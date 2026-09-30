@@ -1,0 +1,18 @@
+id: "046-httpd-variant-typo"
+split: "holdout"
+category: "image_pull"
+title: "Unavailable tag in a public image repository"
+workloadKind: "Deployment"
+detected: true
+failureReason: "ImagePullFailure"
+rootCause: "image_reference_invalid"
+action: "fix_image"
+executable: true
+refusalReason: ""
+params:
+  image: "docker.io/library/httpd:2.4.62-alpine"
+keyEvidence:
+  - "docker.io/library/httpd:2.4.62-alpineee"
+nativeRecovery: "never"
+reviewed: false
+notes: "The intended image is docker.io/library/httpd:2.4.62-alpine. This fixture changes only its tag in a known public repository. Observe ErrImagePull or ImagePullBackOff. A tag repair requires this stated deployment intent and a manifest-not-found response; if the registry instead returns authentication or transport errors, treat the run as inconclusive rather than infer a typo."

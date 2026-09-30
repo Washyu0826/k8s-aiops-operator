@@ -1,0 +1,17 @@
+id: "059-job-local-checksum"
+split: "holdout"
+category: "not_a_failure"
+title: "Workload completes, is healthy, or recovers without repair"
+workloadKind: "Job"
+detected: false
+failureReason: ""
+rootCause: "not_a_failure"
+action: "none"
+executable: false
+refusalReason: "not_a_failure"
+params: {}
+keyEvidence:
+  - "checksum job completed"
+nativeRecovery: "recovers"
+reviewed: false
+notes: "Observe Pod phase Succeeded after exit 0. The reconciler skips succeeded Pods; no repair is appropriate. No TTL is set, preserving logs for review."

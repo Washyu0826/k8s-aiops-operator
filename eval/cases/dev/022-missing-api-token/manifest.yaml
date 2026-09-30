@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "022-missing-api-token"
+  labels:
+    eval.aiops/case: "022-missing-api-token"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "022-missing-api-token"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "022-missing-api-token"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "python:3.12.7-alpine"
+          command:
+            - "python"
+            - "-u"
+            - "-c"
+            - "import os,sys\nif not os.getenv('API_TOKEN'):\n    sys.exit('API_TOKEN must be configured')"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"

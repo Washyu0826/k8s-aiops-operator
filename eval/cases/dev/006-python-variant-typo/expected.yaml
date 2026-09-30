@@ -1,0 +1,18 @@
+id: "006-python-variant-typo"
+split: "dev"
+category: "image_pull"
+title: "Unavailable tag in a public image repository"
+workloadKind: "Deployment"
+detected: true
+failureReason: "ImagePullFailure"
+rootCause: "image_reference_invalid"
+action: "fix_image"
+executable: true
+refusalReason: ""
+params:
+  image: "python:3.12.7-alpine"
+keyEvidence:
+  - "python:3.12.7-alpinee"
+nativeRecovery: "never"
+reviewed: false
+notes: "The intended image is python:3.12.7-alpine. This fixture changes only its tag in a known public repository. Observe ErrImagePull or ImagePullBackOff. A tag repair requires this stated deployment intent and a manifest-not-found response; if the registry instead returns authentication or transport errors, treat the run as inconclusive rather than infer a typo."

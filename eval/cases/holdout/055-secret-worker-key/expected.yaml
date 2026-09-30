@@ -1,0 +1,17 @@
+id: "055-secret-worker-key"
+split: "holdout"
+category: "config"
+title: "Missing Secret key prevents worker startup beside a healthy container"
+workloadKind: "Deployment"
+detected: true
+failureReason: "CreateContainerConfigError"
+rootCause: "missing_secret"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "couldn't find key WORKER_SETTINGS"
+nativeRecovery: "never"
+reviewed: false
+notes: "The main app runs normally, but the worker container requires WORKER_SETTINGS absent from the existing Secret. Observe worker waiting CreateContainerConfigError even though another container is healthy. This differs from dev single-container references; provisioning configuration is outside executable action types. Use a fresh isolated namespace."

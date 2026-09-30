@@ -1,0 +1,50 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "030-secret-missing-key"
+  labels:
+    eval.aiops/case: "030-secret-missing-key"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "030-secret-missing-key"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "030-secret-missing-key"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          env:
+            -
+              name: "REQUIRED_VALUE"
+              valueFrom:
+                secretKeyRef:
+                  name: "030-secret-missing-key-settings"
+                  key: "REQUIRED_VALUE"
+                  optional: false
+---
+apiVersion: "v1"
+kind: "Secret"
+metadata:
+  name: "030-secret-missing-key-settings"
+  labels:
+    eval.aiops/case: "030-secret-missing-key"
+type: "Opaque"
+stringData:
+  OTHER_VALUE: "present"

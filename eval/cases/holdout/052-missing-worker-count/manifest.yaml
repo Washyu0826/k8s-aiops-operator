@@ -1,0 +1,32 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "052-missing-worker-count"
+  labels:
+    eval.aiops/case: "052-missing-worker-count"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "052-missing-worker-count"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "052-missing-worker-count"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "alpine:3.20.3"
+          command:
+            - "sh"
+            - "-c"
+            - "if [ -z \"$WORKER_COUNT\" ]; then echo \"WORKER_COUNT absent; refusing startup\" >&2; exit 64; fi"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"

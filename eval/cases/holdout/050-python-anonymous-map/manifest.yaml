@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "050-python-anonymous-map"
+  labels:
+    eval.aiops/case: "050-python-anonymous-map"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "050-python-anonymous-map"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "050-python-anonymous-map"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "python:3.13.0-alpine"
+          command:
+            - "python"
+            - "-u"
+            - "-c"
+            - "import time\nprint(\"allocating 112 MiB (mmap)\", flush=True)\nimport mmap\ndata = mmap.mmap(-1, 112 * 1024 * 1024)\nfor i in range(0, len(data), 4096):\n    data[i] = 1\ntime.sleep(3600)\n"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"

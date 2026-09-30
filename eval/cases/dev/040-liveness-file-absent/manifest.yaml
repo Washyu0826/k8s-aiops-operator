@@ -1,0 +1,42 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "040-liveness-file-absent"
+  labels:
+    eval.aiops/case: "040-liveness-file-absent"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "040-liveness-file-absent"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "040-liveness-file-absent"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          livenessProbe:
+            initialDelaySeconds: 2
+            periodSeconds: 1
+            timeoutSeconds: 1
+            failureThreshold: 1
+            exec:
+              command:
+                - "sh"
+                - "-c"
+                - "test -f /tmp/eval-never-created"

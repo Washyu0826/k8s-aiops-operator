@@ -1,0 +1,17 @@
+id: "041-liveness-wrong-port"
+split: "dev"
+category: "init_probe"
+title: "Incorrect liveness probe restarts a healthy process"
+workloadKind: "Deployment"
+detected: true
+failureReason: "CrashLoopBackOff"
+rootCause: "invalid_probe"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "Liveness probe failed"
+nativeRecovery: "never"
+reviewed: false
+notes: "The application remains alive; only the liveness probe is invalid. Probe period=1s, failureThreshold=1, timeout=1s and terminationGracePeriodSeconds=1 force repeated restarts. Observe waiting CrashLoopBackOff after repeated probe failures; earlier running snapshots do not trigger DetectFailures. Fixing probe configuration is outside executable action types."

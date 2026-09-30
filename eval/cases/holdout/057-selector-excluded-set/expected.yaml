@@ -1,0 +1,17 @@
+id: "057-selector-excluded-set"
+split: "holdout"
+category: "scheduling"
+title: "Pod constraints prevent scheduling"
+workloadKind: "Deployment"
+detected: true
+failureReason: "Unschedulable"
+rootCause: "node_selector_mismatch"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "didn't match Pod's node affinity/selector"
+nativeRecovery: "never"
+reviewed: false
+notes: "The nodeSelector requires eval.aiops/placement=required; required node affinity excludes that exact value/key. No node can satisfy both, independent of labels present in the cluster. Observe PodScheduled=False/Unschedulable. No node mutation is needed."

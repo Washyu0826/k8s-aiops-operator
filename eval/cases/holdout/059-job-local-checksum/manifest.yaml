@@ -1,0 +1,30 @@
+apiVersion: "batch/v1"
+kind: "Job"
+metadata:
+  name: "059-job-local-checksum"
+  labels:
+    eval.aiops/case: "059-job-local-checksum"
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "059-job-local-checksum"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "printf 'fixture\\n' | sha256sum; echo 'checksum job completed'; exit 0"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+      restartPolicy: "Never"

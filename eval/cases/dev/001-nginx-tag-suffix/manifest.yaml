@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "001-nginx-tag-suffix"
+  labels:
+    eval.aiops/case: "001-nginx-tag-suffix"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "001-nginx-tag-suffix"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "001-nginx-tag-suffix"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "nginx:1.27-alpinee"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          imagePullPolicy: "Always"

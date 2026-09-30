@@ -1,0 +1,41 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "060-startup-probe-warms-up"
+  labels:
+    eval.aiops/case: "060-startup-probe-warms-up"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "060-startup-probe-warms-up"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "060-startup-probe-warms-up"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "echo 'warming up locally'; sleep 12; touch /tmp/ready; echo 'local warmup complete'; exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          startupProbe:
+            exec:
+              command:
+                - "sh"
+                - "-c"
+                - "test -f /tmp/ready"
+            periodSeconds: 1
+            timeoutSeconds: 1
+            failureThreshold: 30

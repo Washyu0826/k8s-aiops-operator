@@ -1,0 +1,32 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "034-memory-request-impossible"
+  labels:
+    eval.aiops/case: "034-memory-request-impossible"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "034-memory-request-impossible"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "034-memory-request-impossible"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "1Pi"
+            limits:
+              cpu: "50m"
+              memory: "1Pi"

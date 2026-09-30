@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "051-python-syntax-startup"
+  labels:
+    eval.aiops/case: "051-python-syntax-startup"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "051-python-syntax-startup"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "051-python-syntax-startup"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "python:3.13.0-alpine"
+          command:
+            - "python"
+            - "-u"
+            - "-c"
+            - "def broken(:\n    pass"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"

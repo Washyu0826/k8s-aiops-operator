@@ -1,0 +1,48 @@
+apiVersion: "apps/v1"
+kind: "StatefulSet"
+metadata:
+  name: "047-stateful-redis-variant"
+  labels:
+    eval.aiops/case: "047-stateful-redis-variant"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "047-stateful-redis-variant"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "047-stateful-redis-variant"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "docker.io/library/redis:7.4.1-alpineee"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          imagePullPolicy: "Always"
+  serviceName: "case-047-stateful-redis-variant"
+---
+apiVersion: "v1"
+kind: "Service"
+metadata:
+  name: "case-047-stateful-redis-variant"
+  labels:
+    eval.aiops/case: "047-stateful-redis-variant"
+spec:
+  clusterIP: "None"
+  selector:
+    eval.aiops/case: "047-stateful-redis-variant"
+  ports:
+    -
+      port: 80

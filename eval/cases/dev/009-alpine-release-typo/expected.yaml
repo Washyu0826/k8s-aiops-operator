@@ -1,0 +1,18 @@
+id: "009-alpine-release-typo"
+split: "dev"
+category: "image_pull"
+title: "Unavailable tag in a public image repository"
+workloadKind: "Deployment"
+detected: true
+failureReason: "ImagePullFailure"
+rootCause: "image_reference_invalid"
+action: "fix_image"
+executable: true
+refusalReason: ""
+params:
+  image: "alpine:3.20.3"
+keyEvidence:
+  - "alpine:3.200.3-eval"
+nativeRecovery: "never"
+reviewed: false
+notes: "The intended image is alpine:3.20.3. This fixture changes only its tag in a known public repository. Observe ErrImagePull or ImagePullBackOff. A tag repair requires this stated deployment intent and a manifest-not-found response; if the registry instead returns authentication or transport errors, treat the run as inconclusive rather than infer a typo."

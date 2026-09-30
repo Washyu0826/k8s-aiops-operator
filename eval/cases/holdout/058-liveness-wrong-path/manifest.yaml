@@ -1,0 +1,36 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "058-liveness-wrong-path"
+  labels:
+    eval.aiops/case: "058-liveness-wrong-path"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "058-liveness-wrong-path"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "058-liveness-wrong-path"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "nginx:1.27-alpine"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          livenessProbe:
+            initialDelaySeconds: 10
+            periodSeconds: 1
+            timeoutSeconds: 1
+            failureThreshold: 1
+            httpGet:
+              path: "/eval-nonexistent-health"
+              port: 80

@@ -1,0 +1,33 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "049-python-array-allocation"
+  labels:
+    eval.aiops/case: "049-python-array-allocation"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "049-python-array-allocation"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "049-python-array-allocation"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "python:3.13.0-alpine"
+          command:
+            - "python"
+            - "-u"
+            - "-c"
+            - "import time\nprint(\"allocating 88 MiB (array)\", flush=True)\nimport array\ndata = array.array('B', [1]) * (88 * 1024 * 1024)\ntime.sleep(3600)\n"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "48Mi"

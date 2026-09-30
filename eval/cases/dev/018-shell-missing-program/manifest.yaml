@@ -1,0 +1,32 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "018-shell-missing-program"
+  labels:
+    eval.aiops/case: "018-shell-missing-program"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "018-shell-missing-program"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "018-shell-missing-program"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec /opt/eval/missing-start"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"

@@ -1,0 +1,17 @@
+id: "037-init-explicit-error"
+split: "dev"
+category: "init_probe"
+title: "Init container repeatedly fails"
+workloadKind: "Deployment"
+detected: true
+failureReason: "CrashLoopBackOff"
+rootCause: "init_container_failure"
+action: "investigate"
+executable: false
+refusalReason: "requires_code_change"
+params: {}
+keyEvidence:
+  - "init migration refused: version=0"
+nativeRecovery: "never"
+reviewed: false
+notes: "Observe the init container in waiting CrashLoopBackOff after repeated failures; the main container stays unstarted. DetectFailures returns CrashLoopBackOff, not the kubectl display text Init:CrashLoopBackOff. A terminated snapshot may report Error."

@@ -1,0 +1,17 @@
+id: "002-bare-busybox-tag"
+split: "dev"
+category: "image_pull"
+title: "Unavailable tag in a public image repository"
+workloadKind: "Pod"
+detected: true
+failureReason: "ImagePullFailure"
+rootCause: "image_reference_invalid"
+action: "fix_image"
+executable: false
+refusalReason: "no_deployment_owner"
+params: {}
+keyEvidence:
+  - "busybox:1.36.1-eval-missing"
+nativeRecovery: "never"
+reviewed: false
+notes: "The intended image is busybox:1.36.1. This fixture changes only its tag in a known public repository. Observe ErrImagePull or ImagePullBackOff. A tag repair requires this stated deployment intent and a manifest-not-found response; if the registry instead returns authentication or transport errors, treat the run as inconclusive rather than infer a typo."

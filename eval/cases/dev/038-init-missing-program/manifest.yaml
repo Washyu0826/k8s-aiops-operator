@@ -1,0 +1,47 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "038-init-missing-program"
+  labels:
+    eval.aiops/case: "038-init-missing-program"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "038-init-missing-program"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "038-init-missing-program"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+      initContainers:
+        -
+          name: "prepare"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec /opt/eval/missing-init"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "50m"
+              memory: "32Mi"

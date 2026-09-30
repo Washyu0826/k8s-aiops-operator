@@ -1,0 +1,32 @@
+apiVersion: "apps/v1"
+kind: "Deployment"
+metadata:
+  name: "033-cpu-request-impossible"
+  labels:
+    eval.aiops/case: "033-cpu-request-impossible"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      eval.aiops/case: "033-cpu-request-impossible"
+  template:
+    metadata:
+      labels:
+        eval.aiops/case: "033-cpu-request-impossible"
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        -
+          name: "app"
+          image: "busybox:1.36.1"
+          command:
+            - "sh"
+            - "-c"
+            - "exec sleep 3600"
+          resources:
+            requests:
+              cpu: "1000000"
+              memory: "16Mi"
+            limits:
+              cpu: "1000000"
+              memory: "64Mi"

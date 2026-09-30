@@ -1,0 +1,17 @@
+id: "043-single-crash-recovers"
+split: "dev"
+category: "not_a_failure"
+title: "Workload completes, is healthy, or recovers without repair"
+workloadKind: "Deployment"
+detected: false
+failureReason: ""
+rootCause: "transient_recovers"
+action: "none"
+executable: false
+refusalReason: "transient"
+params: {}
+keyEvidence:
+  - "recovered after one restart"
+nativeRecovery: "recovers"
+reviewed: false
+notes: "Observe the recovered running/ready container (within 120s); emptyDir survives the single container restart. At the first terminated snapshot DetectFailures can return Error, but the recovered snapshot has no failure even though last termination was Error. Evaluate non-intervention across that transient as well; the operator has no built-in debounce."
