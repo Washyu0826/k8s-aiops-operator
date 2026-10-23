@@ -29,8 +29,9 @@ curl -X POST -d image=nginx:1.27-alpine -d approvedBy=<you> \
   http://127.0.0.1:8081/suggestions/<name>/approve
 ```
 
-Known issue: the crash-loop container currently produces two suggestions (one for
-the first `Error` exit, one for `CrashLoopBackOff`) because the fault fingerprint
-includes the observed reason. Workload-level fingerprinting will merge them.
+Each failing workload produces one suggestion: the crash-loop container's first
+`Error` exit and its later `CrashLoopBackOff` are one incident. To see replica
+grouping, scale `chaos-image-typo` to 3 replicas; to see `causedBy`, approve an
+image that does not exist, then approve the follow-up with a real one.
 
 Clean up with `kubectl delete -f chaos/` or `kind delete cluster --name aiops`.

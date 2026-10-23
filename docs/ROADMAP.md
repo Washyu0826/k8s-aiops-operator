@@ -2,18 +2,17 @@
 
 ## 1. Reproducible advisory baseline
 
-Status: **done** (unit/fake-client level; still needs a real-cluster run, see below).
+Status: **done**, including a live-cluster run (kind v1.32.2, 2026-10-23).
 
 - [x] Source compiles; custom objects implement runtime.Object correctly.
 - [x] Source-built Linux container, namespace RBAC, probes, leader lease, CI.
 - [x] Persistent suggestion identity and independent status reconciliation.
 - [x] Tests for duplicate observation, retryable API failures, status recovery, OOM
       evidence, init containers, bounded previous logs, and API scope/cancellation.
-- [ ] Acceptance: the image-pull example produces one Proposed suggestion and does
-      not mutate the failing Pod, run in an isolated real cluster (kind/minikube),
-      not just fake clients. NOT YET VERIFIED against a live cluster in this repo's
-      history — do this before treating Phase 1/2 as fully proven, since fake
-      clients do not validate RBAC, CRD pruning, admission, or scheduling.
+- [x] Acceptance: the image-pull example produces one Proposed suggestion and does
+      not mutate the failing Pod, run in an isolated real cluster. Verified on kind
+      with the six scenarios in `chaos/`; the run also found a duplicate-incident
+      bug for crash loops that fake clients could not show (fixed in section 2).
 
 ## 2. One complete controlled repair
 
@@ -21,16 +20,19 @@ Status: **core path done** (`fix_image` only); grouping/rollback explicitly defe
 
 - [x] Resolve the owner chain (Pod -> ReplicaSet -> Deployment) at execution time;
       refuse (fail closed) for any workload kind that doesn't resolve to a Deployment.
-- [ ] Group incidents by workload UID/rollout revision across Pod replacements.
-      Not implemented: each Pod UID still gets its own suggestion. Grouping is the
-      next milestone below, not part of this phase's "done" set.
+- [x] Group incidents by workload UID/rollout revision across Pod replacements,
+      with failure families, a fixed 30-minute recurrence cooldown, and `causedBy`
+      links from a failure that follows an approved change. Verified live: three
+      failing replicas produce one suggestion; a wrong approved image produces a
+      linked follow-up and fails the original within seconds.
 - [x] Persist Proposed, Approved, Rejected, Executing, Verifying, Resolved, Failed.
       Use optimistic concurrency (`MergeFromWithOptimisticLock`) for every status
       transition. Rollback state is intentionally NOT implemented (see below).
 - [x] Start with an explicit image change to a human-approved, verified image
       reference (`ApprovalInfo.Image`, entered via the web review UI, never
       invented by the operator).
-- [x] Recheck Pod UID, the diagnosed failure, and the container's live image
+- [x] Recheck the Deployment UID, the diagnosed failure on any of its Pods, and the
+      container's live image
       immediately before mutating anything, and again on every re-entry into
       `execute()` (crash/restart safe: re-checks before ever re-patching).
 - [ ] Persist attempt IDs, cooldowns, and attempt budgets. Not implemented: each

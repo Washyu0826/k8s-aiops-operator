@@ -21,7 +21,8 @@ rules:
     verbs: ["get", "list", "watch", "create", "patch"]
   - apiGroups: ["apps"]
     resources: ["replicasets"]
-    verbs: ["get", "list"]
+    # watch backs the cached reads used to resolve Pod -> ReplicaSet -> Deployment.
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
     # update/patch are scoped by RBAC to this namespace only; the controller

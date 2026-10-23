@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,7 @@ func approvedSuggestion(podUID string) *v1.FixSuggestion {
 		Spec: v1.FixSuggestionSpec{
 			Problem: "bad image", Action: "fix_image", Reason: "Kubernetes reported ImagePullBackOff or ErrImagePull.",
 			PodName: "web-pod", PodNamespace: "default", PodUID: podUID, ContainerName: "app", FailureReason: "ImagePullFailure",
+			FailureFamily: "image-pull", Workload: v1.WorkloadRef{Kind: "Deployment", Name: "web", UID: "deploy-1"},
 		},
 		Status: v1.FixSuggestionStatus{
 			Phase:    v1.PhaseApproved,
@@ -164,6 +166,7 @@ func TestExecuteFailsWhenPodHasNoDeploymentOwner(t *testing.T) {
 		}}},
 	}
 	fix := approvedSuggestion("pod-1")
+	fix.Spec.Workload = v1.WorkloadRef{Kind: "Pod", Name: "web-pod", UID: "pod-1"}
 	c := testClient(t, pod, fix)
 	r := &RemediationReconciler{Client: c}
 
@@ -179,11 +182,11 @@ func TestExecuteFailsWhenPodHasNoDeploymentOwner(t *testing.T) {
 	}
 }
 
-func TestExecuteFailsWhenPodIdentityChanged(t *testing.T) {
+func TestExecuteProceedsWhenDiagnosedPodWasReplaced(t *testing.T) {
 	ctx := context.Background()
 	deployment := deploymentFixture("default", "web", 1, "registry.invalid/bad:missing")
 	rs := replicaSetFixture("default", "web-rs", "web", "deploy-1")
-	pod := podOwnedBy("default", "web-pod", "pod-2", "web-rs", "ErrImagePull") // different UID than the suggestion
+	pod := podOwnedBy("default", "web-pod-new", "pod-2", "web-rs", "ImagePullBackOff") // replica that replaced pod-1
 	fix := approvedSuggestion("pod-1")
 	c := testClient(t, deployment, rs, pod, fix)
 	r := &RemediationReconciler{Client: c}
@@ -195,8 +198,31 @@ func TestExecuteFailsWhenPodIdentityChanged(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status.Phase != v1.PhaseFailed {
-		t.Fatalf("expected identity mismatch to fail closed, got %s", got.Status.Phase)
+	if got.Status.Phase != v1.PhaseVerifying {
+		t.Fatalf("expected the workload-level fault to be remediated, got %s: %s", got.Status.Phase, got.Status.Message)
+	}
+}
+
+func TestExecuteIsObsoleteWhenDeploymentIsGoneOrReplaced(t *testing.T) {
+	for name, objects := range map[string][]client.Object{
+		"gone":     {},
+		"replaced": {func() client.Object { d := deploymentFixture("default", "web", 1, "registry.invalid/bad:missing"); d.UID = "deploy-2"; return d }()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			fix := approvedSuggestion("pod-1")
+			c := testClient(t, append(objects, fix)...)
+			if _, err := (&RemediationReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
+				t.Fatal(err)
+			}
+			got := &v1.FixSuggestion{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Phase != v1.PhaseObsolete || got.Status.Applied || got.Status.CompletedAt == nil {
+				t.Fatalf("expected Obsolete without action, got %s applied=%v: %s", got.Status.Phase, got.Status.Applied, got.Status.Message)
+			}
+		})
 	}
 }
 
@@ -286,6 +312,28 @@ func TestVerifyRequeuesBeforeDeadlineWhenNotReady(t *testing.T) {
 	}
 }
 
+func TestVerifyFailsWhenChangeCausedNewFailure(t *testing.T) {
+	ctx := context.Background()
+	deployment := deploymentFixture("default", "web", 5, "registry.example/wrong:v2")
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 5, UpdatedReplicas: 0, ReadyReplicas: 0, Replicas: 1}
+	fix := verifyingSuggestion(5, time.Now().Add(time.Minute))
+	followUp := &v1.FixSuggestion{ObjectMeta: metav1.ObjectMeta{
+		Name: "fix-follow-up-1", Namespace: "default", Labels: map[string]string{CausedByLabel: "fix-1"},
+	}}
+	c := testClient(t, deployment, fix, followUp)
+
+	if _, err := (&RemediationReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
+		t.Fatal(err)
+	}
+	got := &v1.FixSuggestion{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != v1.PhaseFailed || !strings.Contains(got.Status.Message, "fix-follow-up-1") {
+		t.Fatalf("expected Failed naming the follow-up incident, got %s: %s", got.Status.Phase, got.Status.Message)
+	}
+}
+
 func TestVerifyFailsAfterDeadline(t *testing.T) {
 	ctx := context.Background()
 	deployment := deploymentFixture("default", "web", 5, "registry.example/good:v1")
@@ -333,7 +381,7 @@ func TestVerifyFailsOnProgressDeadlineExceeded(t *testing.T) {
 
 func TestReconcileIgnoresTerminalAndUnapprovedPhases(t *testing.T) {
 	ctx := context.Background()
-	for _, phase := range []string{"", v1.PhaseProposed, v1.PhaseRejected, v1.PhaseResolved, v1.PhaseFailed} {
+	for _, phase := range []string{"", v1.PhaseProposed, v1.PhaseRejected, v1.PhaseResolved, v1.PhaseFailed, v1.PhaseObsolete} {
 		fix := &v1.FixSuggestion{
 			ObjectMeta: metav1.ObjectMeta{Name: "fix-1", Namespace: "default"},
 			Status:     v1.FixSuggestionStatus{Phase: phase},

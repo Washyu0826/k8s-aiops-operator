@@ -15,6 +15,15 @@ func (in *FixSuggestion) DeepCopyInto(out *FixSuggestion) {
 	out.Status.DiagnosedAt = in.Status.DiagnosedAt.DeepCopy()
 	out.Status.VerifyDeadline = in.Status.VerifyDeadline.DeepCopy()
 	out.Status.ExecutedAt = in.Status.ExecutedAt.DeepCopy()
+	out.Status.CompletedAt = in.Status.CompletedAt.DeepCopy()
+	out.Status.LastSeen = in.Status.LastSeen.DeepCopy()
+	if in.Status.AffectedPods != nil {
+		out.Status.AffectedPods = make([]AffectedPod, len(in.Status.AffectedPods))
+		for i, pod := range in.Status.AffectedPods {
+			pod.LastSeen = in.Status.AffectedPods[i].LastSeen.DeepCopy()
+			out.Status.AffectedPods[i] = pod
+		}
+	}
 	if in.Status.Conditions != nil {
 		out.Status.Conditions = append([]metav1.Condition{}, in.Status.Conditions...)
 	}

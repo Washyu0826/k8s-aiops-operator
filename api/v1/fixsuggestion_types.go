@@ -15,16 +15,46 @@ type FixSuggestionSpec struct {
 	ContainerName string `json:"containerName,omitempty"`
 	// FailureReason is the machine-readable failure code from detection (e.g.
 	// ImagePullFailure). Reason is human-readable prose and must not be matched.
-	FailureReason string   `json:"failureReason,omitempty"`
-	Fingerprint   string   `json:"fingerprint,omitempty"`
-	Source        string   `json:"source,omitempty"`
-	Evidence      []string `json:"evidence,omitempty"`
+	FailureReason string `json:"failureReason,omitempty"`
+	// FailureFamily groups failure codes that are the same fault seen at
+	// different moments (e.g. Error and CrashLoopBackOff are both "crash").
+	FailureFamily string `json:"failureFamily,omitempty"`
+	// Workload is the incident's identity: the nearest controller of the Pod
+	// and its template revision. PodName/PodUID only name the Pod whose
+	// evidence was collected.
+	Workload    WorkloadRef `json:"workload,omitempty"`
+	Fingerprint string      `json:"fingerprint,omitempty"`
+	// CausedBy names an earlier suggestion whose approved change preceded this
+	// failure on the same workload.
+	CausedBy string   `json:"causedBy,omitempty"`
+	Source   string   `json:"source,omitempty"`
+	Evidence []string `json:"evidence,omitempty"`
+}
+
+// WorkloadRef identifies the controller that owns the failing Pods. Kind is
+// "Pod" for bare Pods. Revision is pod-template-hash for Deployments and
+// controller-revision-hash for StatefulSets/DaemonSets, empty otherwise.
+type WorkloadRef struct {
+	Kind     string `json:"kind,omitempty"`
+	Name     string `json:"name,omitempty"`
+	UID      string `json:"uid,omitempty"`
+	Revision string `json:"revision,omitempty"`
+}
+
+// AffectedPod records one Pod observed with the incident's failure.
+type AffectedPod struct {
+	Name     string       `json:"name"`
+	UID      string       `json:"uid"`
+	Restarts int32        `json:"restarts,omitempty"`
+	LastSeen *metav1.Time `json:"lastSeen,omitempty"`
 }
 
 // Phase values form the fault-handling state machine. Only Proposed suggestions
 // can be Approved or Rejected; only Approved/Executing suggestions execute a
 // change; only Executing/Verifying suggestions observe rollout health.
-// Resolved, Failed, and Rejected are terminal: no controller acts on them again.
+// Resolved, Failed, Rejected, and Obsolete are terminal: no controller acts on
+// them again. Obsolete means the workload itself is gone, which is not the
+// same as the fault having been fixed.
 const (
 	PhaseProposed  = "Proposed"
 	PhaseApproved  = "Approved"
@@ -33,7 +63,16 @@ const (
 	PhaseVerifying = "Verifying"
 	PhaseResolved  = "Resolved"
 	PhaseFailed    = "Failed"
+	PhaseObsolete  = "Obsolete"
 )
+
+func IsTerminalPhase(phase string) bool {
+	switch phase {
+	case PhaseResolved, PhaseFailed, PhaseRejected, PhaseObsolete:
+		return true
+	}
+	return false
+}
 
 // ApprovalInfo records the human decision that authorizes a remediation
 // action, including the exact parameter (e.g. the verified image reference)
@@ -68,6 +107,14 @@ type FixSuggestionStatus struct {
 	Target             *RemediationTarget `json:"target,omitempty"`
 	VerifyDeadline     *metav1.Time       `json:"verifyDeadline,omitempty"`
 	ExecutedAt         *metav1.Time       `json:"executedAt,omitempty"`
+	// CompletedAt is when the suggestion reached a terminal phase; recurrences
+	// within the cooldown after it are merged instead of opening a new one.
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+	// Occurrences counts distinct Pods ever observed with this failure;
+	// AffectedPods keeps only the most recent ones.
+	Occurrences  int32         `json:"occurrences,omitempty"`
+	AffectedPods []AffectedPod `json:"affectedPods,omitempty"`
+	LastSeen     *metav1.Time  `json:"lastSeen,omitempty"`
 }
 
 // +kubebuilder:object:root=true

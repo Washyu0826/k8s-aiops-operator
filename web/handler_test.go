@@ -159,7 +159,7 @@ func TestRejectMovesProposedToRejected(t *testing.T) {
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "fix-1"}, got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status.Phase != v1.PhaseRejected || got.Status.RejectedReason != "needs more investigation" {
+	if got.Status.Phase != v1.PhaseRejected || got.Status.RejectedReason != "needs more investigation" || got.Status.CompletedAt == nil {
 		t.Fatalf("unexpected status after rejection: %+v", got.Status)
 	}
 }

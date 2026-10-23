@@ -33,6 +33,21 @@ spec:
                   type: string
                 failureReason:
                   type: string
+                failureFamily:
+                  type: string
+                workload:
+                  type: object
+                  properties:
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    uid:
+                      type: string
+                    revision:
+                      type: string
+                causedBy:
+                  type: string
                 fingerprint:
                   type: string
                   pattern: '^[a-f0-9]{64}$'
@@ -70,6 +85,32 @@ spec:
                 verifyDeadline:
                   type: string
                   format: date-time
+                completedAt:
+                  type: string
+                  format: date-time
+                lastSeen:
+                  type: string
+                  format: date-time
+                occurrences:
+                  type: integer
+                  format: int32
+                affectedPods:
+                  type: array
+                  maxItems: 10
+                  items:
+                    type: object
+                    required: [name, uid]
+                    properties:
+                      name:
+                        type: string
+                      uid:
+                        type: string
+                      restarts:
+                        type: integer
+                        format: int32
+                      lastSeen:
+                        type: string
+                        format: date-time
                 approval:
                   type: object
                   properties:
@@ -120,12 +161,18 @@ spec:
       subresources:
         status: {}
       additionalPrinterColumns:
-        - name: Pod
+        - name: Workload
           type: string
-          jsonPath: .spec.podName
+          jsonPath: .spec.workload.name
         - name: Container
           type: string
           jsonPath: .spec.containerName
+        - name: Family
+          type: string
+          jsonPath: .spec.failureFamily
+        - name: Pods
+          type: integer
+          jsonPath: .status.occurrences
         - name: Phase
           type: string
           jsonPath: .status.phase
@@ -135,6 +182,9 @@ spec:
         - name: Approved-Image
           type: string
           jsonPath: .status.approval.image
+        - name: Caused-By
+          type: string
+          jsonPath: .spec.causedBy
         - name: Age
           type: date
           jsonPath: .metadata.creationTimestamp

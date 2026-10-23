@@ -2,8 +2,9 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
+	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"ai-operator/ai"
@@ -43,6 +44,15 @@ type PodReconciler struct {
 	Collector EvidenceCollector
 	// Refiner is optional. When it fails, the rule-based advice is kept.
 	Refiner Refiner
+	// Now defaults to time.Now; overridable so tests can control the cooldown.
+	Now func() time.Time
+}
+
+func (r *PodReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -54,61 +64,107 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, nil
 	}
 	failures := DetectFailures(pod)
+	if len(failures) == 0 {
+		return ctrl.Result{}, nil
+	}
+	workload, err := resolveWorkload(ctx, r.Client, pod)
+	if errors.Is(err, errWorkloadPending) {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	for _, failure := range failures {
-		fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%s/%s", pod.Namespace, pod.UID, failure.Container, failure.Reason))))
-		name := "fix-" + fingerprint[:24]
-		existing := &v1.FixSuggestion{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: name}, existing)
-		if err == nil {
-			if existing.Spec.Fingerprint != fingerprint {
-				return ctrl.Result{}, fmt.Errorf("suggestion name collision: %s/%s", pod.Namespace, name)
-			}
+		if err := r.observe(ctx, pod, workload, failure); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{RequeueAfter: time.Minute}, nil
+}
+
+// observe merges the failure into the workload's current incident, or opens
+// the next one when there is none or the last one closed beyond the cooldown.
+func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v1.WorkloadRef, failure Failure) error {
+	family := FailureFamily(failure.Reason)
+	fingerprint := incidentFingerprint(pod.Namespace, workload, failure.Container, family)
+	existing := &v1.FixSuggestionList{}
+	if err := r.List(ctx, existing, client.InNamespace(pod.Namespace), client.MatchingLabels{FingerprintLabel: fingerprint[:40]}); err != nil {
+		return err
+	}
+	var latest *v1.FixSuggestion
+	sequence := 0
+	for i := range existing.Items {
+		item := &existing.Items[i]
+		if item.Spec.Fingerprint != fingerprint {
 			continue
 		}
-		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
+		if n, _ := strconv.Atoi(item.Labels[SequenceLabel]); n > sequence {
+			sequence, latest = n, item
 		}
-		collectionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		evidence := r.Collector.Collect(collectionCtx, pod, failure.Container)
+	}
+	now := r.now()
+	if latest != nil && withinCooldown(latest, now) {
+		base := latest.DeepCopy()
+		if !recordPod(&latest.Status, pod, failure.Container, metav1.NewTime(now)) {
+			return nil
+		}
+		return r.Status().Patch(ctx, latest, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+	}
+
+	collectionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	evidence := r.Collector.Collect(collectionCtx, pod, failure.Container)
+	cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	input := ai.Input{Reason: failure.Reason, Events: evidence.Events, Logs: evidence.Logs}
+	advice := ai.Diagnose(input)
+	source := "rules"
+	if r.Refiner != nil {
+		refineCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		refined, err := r.Refiner.Refine(refineCtx, input, advice)
 		cancel()
-		if err := ctx.Err(); err != nil {
-			return ctrl.Result{}, err
+		// The model may only reword the explanation; a changed action is discarded.
+		if err == nil && refined.Action == advice.Action {
+			advice, source = refined, "llm"
 		}
-		input := ai.Input{Reason: failure.Reason, Events: evidence.Events, Logs: evidence.Logs}
-		advice := ai.Diagnose(input)
-		source := "rules"
-		if r.Refiner != nil {
-			refineCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			refined, err := r.Refiner.Refine(refineCtx, input, advice)
-			cancel()
-			// The model may only reword the explanation; a changed action is discarded.
-			if err == nil && refined.Action == advice.Action {
-				advice, source = refined, "llm"
-			}
-			// Fall back silently: the error text can echo model output, so it is not logged.
+		// Fall back silently: the error text can echo model output, so it is not logged.
+	}
+	sequence++
+	labels := map[string]string{
+		ManagedByLabel:   ManagedByValue,
+		FingerprintLabel: fingerprint[:40],
+		WorkloadUIDLabel: workload.UID,
+		SequenceLabel:    strconv.Itoa(sequence),
+	}
+	causedBy := ""
+	if workload.Kind == "Deployment" {
+		related := &v1.FixSuggestionList{}
+		if err := r.List(ctx, related, client.InNamespace(pod.Namespace), client.MatchingLabels{WorkloadUIDLabel: workload.UID}); err != nil {
+			return err
 		}
-		fix := &v1.FixSuggestion{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: name, Namespace: pod.Namespace,
-				Labels: map[string]string{ManagedByLabel: ManagedByValue},
-			},
-			Spec: v1.FixSuggestionSpec{
-				Problem: advice.Problem, Reason: advice.Reason,
-				Suggestion: advice.Suggestion, Action: advice.Action,
-				PodName: pod.Name, PodNamespace: pod.Namespace, PodUID: string(pod.UID),
-				ContainerName: failure.Container, FailureReason: failure.Reason, Fingerprint: fingerprint, Source: source,
-				Evidence: append(advice.Evidence, evidence.Warnings...),
-			},
-		}
-		// A stable name also makes concurrent creates safe across cache delays.
-		if err := r.Create(ctx, fix); err != nil && !apierrors.IsAlreadyExists(err) {
-			return ctrl.Result{}, err
+		if cause := findCause(related.Items, workload, pod, now); cause != nil {
+			causedBy = cause.Name
+			labels[CausedByLabel] = cause.Name
 		}
 	}
-	if len(failures) > 0 {
-		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	fix := &v1.FixSuggestion{
+		ObjectMeta: metav1.ObjectMeta{Name: suggestionName(fingerprint, sequence), Namespace: pod.Namespace, Labels: labels},
+		Spec: v1.FixSuggestionSpec{
+			Problem: advice.Problem, Reason: advice.Reason,
+			Suggestion: advice.Suggestion, Action: advice.Action,
+			PodName: pod.Name, PodNamespace: pod.Namespace, PodUID: string(pod.UID),
+			ContainerName: failure.Container, FailureReason: failure.Reason, FailureFamily: family,
+			Workload: workload, Fingerprint: fingerprint, CausedBy: causedBy, Source: source,
+			Evidence: append(advice.Evidence, evidence.Warnings...),
+		},
 	}
-	return ctrl.Result{}, nil
+	// The name is derived from fingerprint and sequence, so a create racing a
+	// stale cache fails with AlreadyExists instead of duplicating the incident.
+	if err := r.Create(ctx, fix); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	return nil
 }
 
 func DetectFailures(pod *corev1.Pod) []Failure {

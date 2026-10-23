@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -20,8 +19,6 @@ const (
 	verifyTimeout      = 3 * time.Minute
 	verifyPollInterval = 5 * time.Second
 )
-
-var errNoDeploymentOwner = errors.New("pod is not owned by a ReplicaSet/Deployment")
 
 // RemediationReconciler executes and verifies exactly one approved action per
 // FixSuggestion. It only acts on Approved/Executing/Verifying suggestions;
@@ -67,29 +64,31 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "no approved image was recorded on this suggestion")
 	}
 
-	pod := &corev1.Pod{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: fix.Spec.PodNamespace, Name: fix.Spec.PodName}, pod); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseResolved, "the original Pod no longer exists; no action was taken")
-		}
-		return ctrl.Result{}, err
-	}
-	if string(pod.UID) != fix.Spec.PodUID {
-		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the Pod identity changed since diagnosis; this suggestion is stale, create a new one")
-	}
 	if fix.Spec.FailureReason == "" {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the suggestion has no failure code to re-verify against; handle manually")
 	}
-	if !hasMatchingFailure(pod, fix.Spec.ContainerName, fix.Spec.FailureReason) {
-		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseResolved, "the diagnosed failure is no longer observed; no action was taken")
+	if fix.Spec.Workload.Kind != "Deployment" {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the Pod is not managed by a Deployment; automated remediation is not supported for this workload kind")
 	}
 
-	deployment, err := resolveOwningDeployment(ctx, r.Client, pod)
-	if err != nil {
-		if errors.Is(err, errNoDeploymentOwner) {
-			return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the Pod is not managed by a Deployment; automated remediation is not supported for this workload kind")
+	deployment := &appsv1.Deployment{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: fix.Namespace, Name: fix.Spec.Workload.Name}, deployment); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseObsolete, "the Deployment no longer exists; no action was taken")
 		}
 		return ctrl.Result{}, err
+	}
+	if string(deployment.UID) != fix.Spec.Workload.UID {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseObsolete, "the Deployment was replaced by a new object with the same name; no action was taken")
+	}
+	// Re-verify on the workload, not the diagnosed Pod: replicas are replaced
+	// routinely, and any of them still failing means the fault persists.
+	failing, err := deploymentHasFailure(ctx, r.Client, deployment, fix.Spec.ContainerName, FailureFamily(fix.Spec.FailureReason))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !failing {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseResolved, "the diagnosed failure is no longer observed on any Pod of the Deployment; no action was taken")
 	}
 
 	containerIndex := -1
@@ -148,6 +147,14 @@ func (r *RemediationReconciler) verify(ctx context.Context, fix *v1.FixSuggestio
 	if fix.Status.Target == nil {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "no remediation target was recorded; cannot verify")
 	}
+	followUps := &v1.FixSuggestionList{}
+	if err := r.List(ctx, followUps, client.InNamespace(fix.Namespace), client.MatchingLabels{CausedByLabel: fix.Name}); err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(followUps.Items) > 0 {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed,
+			fmt.Sprintf("the approved change was followed by a new failure on the workload (%s)", followUps.Items[0].Name))
+	}
 	deployment := &appsv1.Deployment{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: fix.Status.Target.Namespace, Name: fix.Status.Target.Name}, deployment)
 	if apierrors.IsNotFound(err) {
@@ -190,34 +197,41 @@ func (r *RemediationReconciler) transition(ctx context.Context, fix *v1.FixSugge
 }
 
 func (r *RemediationReconciler) terminal(ctx context.Context, fix *v1.FixSuggestion, phase, message string) error {
-	return r.transition(ctx, fix, phase, message)
+	base := fix.DeepCopy()
+	now := metav1.NewTime(r.now())
+	fix.Status.Phase = phase
+	fix.Status.Message = message
+	fix.Status.CompletedAt = &now
+	return r.Status().Patch(ctx, fix, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
-func hasMatchingFailure(pod *corev1.Pod, container, reason string) bool {
-	for _, failure := range DetectFailures(pod) {
-		if failure.Reason == reason && (container == "" || failure.Container == container) {
-			return true
+// deploymentHasFailure reports whether any Pod of the Deployment, across all
+// of its ReplicaSets, currently shows a failure of the given family.
+func deploymentHasFailure(ctx context.Context, c client.Reader, deployment *appsv1.Deployment, container, family string) (bool, error) {
+	replicaSets := &appsv1.ReplicaSetList{}
+	if err := c.List(ctx, replicaSets, client.InNamespace(deployment.Namespace)); err != nil {
+		return false, err
+	}
+	owned := map[string]bool{}
+	for _, rs := range replicaSets.Items {
+		if ref := metav1.GetControllerOf(&rs); ref != nil && ref.UID == deployment.UID {
+			owned[rs.Name] = true
 		}
 	}
-	return false
-}
-
-func resolveOwningDeployment(ctx context.Context, c client.Client, pod *corev1.Pod) (*appsv1.Deployment, error) {
-	rsRef := metav1.GetControllerOf(pod)
-	if rsRef == nil || rsRef.Kind != "ReplicaSet" {
-		return nil, errNoDeploymentOwner
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(deployment.Namespace)); err != nil {
+		return false, err
 	}
-	rs := &appsv1.ReplicaSet{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: rsRef.Name}, rs); err != nil {
-		return nil, err
+	for i := range pods.Items {
+		ref := metav1.GetControllerOf(&pods.Items[i])
+		if ref == nil || ref.Kind != "ReplicaSet" || !owned[ref.Name] {
+			continue
+		}
+		for _, failure := range DetectFailures(&pods.Items[i]) {
+			if FailureFamily(failure.Reason) == family && (container == "" || failure.Container == container) {
+				return true, nil
+			}
+		}
 	}
-	deployRef := metav1.GetControllerOf(rs)
-	if deployRef == nil || deployRef.Kind != "Deployment" {
-		return nil, errNoDeploymentOwner
-	}
-	deployment := &appsv1.Deployment{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: deployRef.Name}, deployment); err != nil {
-		return nil, err
-	}
-	return deployment, nil
+	return false, nil
 }

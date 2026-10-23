@@ -13,18 +13,29 @@ model can reword the explanation, but never chooses the action.
 - Collects events by Pod UID and bounded current/previous logs for the affected
   container. Collection has a 10-second deadline. Raw logs and event messages are
   neither persisted in suggestions nor printed to the operator log.
-- Deduplicates by namespace, Pod UID, container, and normalized failure reason.
-  `ErrImagePull` and `ImagePullBackOff` share one diagnosis. Controller restarts do
-  not create another suggestion for the same fingerprint.
+- Groups failures into workload-level incidents: the fingerprint is the Pod's
+  nearest controller (Deployment via its ReplicaSet, StatefulSet, DaemonSet, Job;
+  the Pod itself when bare), its template revision (`pod-template-hash` /
+  `controller-revision-hash`), the container, and a failure family. Replicas of
+  one revision share one suggestion that lists the affected Pods and their
+  restarts; `Error` and `CrashLoopBackOff` (or `ErrImagePull` and
+  `ImagePullBackOff`) are one incident. A new revision that fails again is a new
+  incident. Controller restarts do not create another suggestion.
+- A recurrence within 30 minutes after a suggestion closes is merged into it; after
+  that a new numbered suggestion is opened. If an approved change is followed by a
+  new failure on the same Deployment, the new suggestion records `causedBy`, the
+  original one moves from `Verifying` to `Failed`, and the review page says the
+  previous fix did not work.
 - Reconciles suggestion status separately, so an interrupted create/status sequence
   can recover even if the original Pod has disappeared.
 - Persists a fault-handling state machine per suggestion (`Proposed` → `Approved`/
-  `Rejected` → `Executing` → `Verifying` → `Resolved`/`Failed`) that survives an
+  `Rejected` → `Executing` → `Verifying` → `Resolved`/`Failed`, plus `Obsolete` when
+  the workload itself is gone) that survives an
   operator restart: it resumes from live cluster state instead of in-memory state.
 - Supports one controlled remediation action end to end: `fix_image`. A human
   reviews the evidence in the web UI and supplies the exact image reference to
-  apply; the operator resolves the Pod's owning Deployment, re-confirms the
-  failure and Pod identity are still current, patches only that container's
+  apply; the operator re-checks that the Deployment is the same object (UID) and
+  that a Pod of it still shows the diagnosed failure, patches only that container's
   image, then polls the Deployment's own rollout status (not just "the PATCH
   returned 200") before marking the suggestion `Resolved` or `Failed`.
   A bare Pod with no Deployment owner, or a failure that already cleared,
@@ -131,10 +142,10 @@ kubectl --context kind-ai-operator-demo get fixsuggestion -w -o custom-columns=N
 kubectl --context kind-ai-operator-demo rollout status deployment/web-bad-image
 ```
 
-It should reach `Resolved` once the new Pod is `Ready`. The original
-suggestion's fingerprint is tied to the old (now-replaced) Pod's UID, so it
-stays `Resolved` permanently; a rollout to the broken image afterward would
-create a new Pod with a new UID, and therefore a new, independent suggestion.
+It should reach `Resolved` once the new Pod is `Ready`. If you approve an image
+that also fails to pull, the rollout creates a new template revision: a second
+suggestion appears with `causedBy` pointing at the first, and the first moves to
+`Failed` without waiting for its verification deadline.
 
 ## API and configuration
 
@@ -189,11 +200,11 @@ Deployment. Use immutable version tags/digests for shared deployments.
 
 `Proposed` is a historical diagnosis, not a statement that the Pod is still faulty
 or has recovered — the remediation controller re-checks this itself before acting.
-Suggestions are not automatically expired or garbage-collected. The same failure
-recurring on the same Pod UID remains one record; a replacement Pod UID creates a
-new record. Workload-level incident grouping across Pod replacements (e.g. an
-entire rollout retrying the same bad image) is not implemented yet — each Pod UID
-gets its own suggestion and its own approval, even if the root cause is shared.
+Suggestions are not automatically expired or garbage-collected. Evidence and the
+diagnosis come from the first Pod of an incident and are not refreshed as more
+Pods are affected, so what a reviewer approves does not change underneath them.
+The 30-minute cooldown is fixed. A recurrence merged into a closed suggestion
+updates its affected Pods but does not reopen it.
 
 Only `fix_image` has an executor, and only for Pods owned (via ReplicaSet) by a
 Deployment; StatefulSets, DaemonSets, and bare Pods are correctly refused, not
@@ -223,6 +234,6 @@ is kept. `spec.source` records `rules` or `llm`.
 kubectl create secret generic zhipu-api --from-literal=api-key=<key>
 ```
 
-Next: workload-level incident grouping across Pod replacements; then running the
+Next: the `increase_memory` action with conditional rollback; then running the
 fault benchmark in `eval/` to compare rule-only vs. LLM-assisted diagnosis. See
 [the development roadmap](docs/ROADMAP.md) for acceptance criteria.

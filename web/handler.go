@@ -75,7 +75,8 @@ th, td { border: 1px solid #ccc; padding: 6px 10px; text-align: left; vertical-a
 tr.phase-Failed { background: #fdecea; }
 tr.phase-Resolved { background: #eaf7ea; }
 tr.phase-Verifying, tr.phase-Executing { background: #fff8e1; }
-tr.phase-Rejected { background: #f0f0f0; color: #777; }
+tr.phase-Rejected, tr.phase-Obsolete { background: #f0f0f0; color: #777; }
+.warn { color: #a61b1b; }
 form { margin: 0 0 4px 0; }
 input[type=text] { width: 15rem; }
 small { color: #666; }
@@ -85,10 +86,13 @@ small { color: #666; }
 <h1>Fix suggestions &mdash; namespace {{.Namespace}}</h1>
 <p>Read-only diagnosis until a human approves an action. Approving records the exact parameter (e.g. image) the operator is authorized to apply.</p>
 <table>
-<tr><th>Pod / Container</th><th>Diagnosis</th><th>Phase</th><th>Status message</th><th>Evidence</th><th>Decision</th></tr>
+<tr><th>Workload / Container</th><th>Diagnosis</th><th>Phase</th><th>Status message</th><th>Evidence</th><th>Decision</th></tr>
 {{range .Items}}
 <tr class="phase-{{.Status.Phase}}">
-  <td>{{.Spec.PodName}}<br><small>{{.Spec.ContainerName}}</small></td>
+  <td>{{if .Spec.Workload.Kind}}{{.Spec.Workload.Kind}}/{{.Spec.Workload.Name}}{{else}}{{.Spec.PodName}}{{end}}<br>
+    <small>{{.Spec.ContainerName}}{{if .Status.Occurrences}} &middot; {{.Status.Occurrences}} Pod(s){{end}}</small>
+    {{if .Spec.CausedBy}}<br><small class="warn">Follows approved change {{.Spec.CausedBy}}: the previous fix did not work.</small>{{end}}
+    {{if .Status.AffectedPods}}<details><summary><small>affected Pods</small></summary><ul>{{range .Status.AffectedPods}}<li>{{.Name}} &middot; {{.Restarts}} restart(s)</li>{{end}}</ul></details>{{end}}</td>
   <td>{{.Spec.Problem}}<br><small>{{.Spec.Reason}} &middot; action: {{.Spec.Action}}</small></td>
   <td>{{if .Status.Phase}}{{.Status.Phase}}{{else}}Detected{{end}}</td>
   <td>{{.Status.Message}}</td>
@@ -246,7 +250,9 @@ func RejectHandler(writer client.Client, namespace string) http.HandlerFunc {
 			return
 		}
 		base := fix.DeepCopy()
+		now := metav1.Now()
 		fix.Status.Phase = v1.PhaseRejected
+		fix.Status.CompletedAt = &now
 		fix.Status.RejectedReason = reason
 		fix.Status.Message = "rejected: " + reason
 		if err := writer.Status().Patch(ctx, fix, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {

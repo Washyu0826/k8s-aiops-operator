@@ -36,3 +36,21 @@ func TestDeepCopyDoesNotMutateCachedObjects(t *testing.T) {
 		t.Fatal("deep copy shares mutable state with the original approval/target")
 	}
 }
+
+func TestDeepCopyIsolatesAffectedPods(t *testing.T) {
+	now := metav1.Now()
+	original := &FixSuggestion{Status: FixSuggestionStatus{
+		CompletedAt:  now.DeepCopy(),
+		LastSeen:     now.DeepCopy(),
+		AffectedPods: []AffectedPod{{Name: "original", LastSeen: now.DeepCopy()}},
+	}}
+	copy := original.DeepCopy()
+	copy.Status.AffectedPods[0].Name = "changed"
+	copy.Status.AffectedPods[0].LastSeen.Time = now.Add(time.Hour)
+	copy.Status.CompletedAt.Time = now.Add(time.Hour)
+	copy.Status.LastSeen.Time = now.Add(time.Hour)
+	pod := original.Status.AffectedPods[0]
+	if pod.Name != "original" || !pod.LastSeen.Equal(&now) || !original.Status.CompletedAt.Equal(&now) || !original.Status.LastSeen.Equal(&now) {
+		t.Fatal("deep copy shares affected-pod state with the original")
+	}
+}
