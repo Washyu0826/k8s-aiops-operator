@@ -3,8 +3,8 @@
 A Go-based Kubernetes operator that observes Pod failures, records reviewable
 `FixSuggestion` resources, and — only after a human approves a specific,
 verified parameter (e.g. an image reference) — executes exactly one bounded,
-verified remediation action. Diagnosis is currently **rule-based**: it does
-not call an LLM yet (see [the roadmap](docs/ROADMAP.md) for that plan).
+verified remediation action. Diagnosis is **rule-based**; an optional Zhipu GLM
+model can reword the explanation, but never chooses the action.
 
 ## What works
 
@@ -163,7 +163,7 @@ if `fix_image` is approved without an image reference.
 | `--leader-elect` | `true` | Namespace-scoped coordination lease |
 
 In the Deployment, the namespace comes from the downward API and the HTTP listener
-binds to `:8081` for port forwarding. No AI API key or `AI_MODE` is required.
+binds to `:8081` for port forwarding. No AI API key is required.
 For another namespace, update metadata namespaces and the RoleBinding subject
 namespace together. Keep the watched namespace and Role scope aligned.
 
@@ -209,7 +209,20 @@ not claim to infer a root cause from their contents. OOMKilled does not establis
 that increasing a container limit is appropriate — `increase_memory` has no
 executor yet, only `fix_image` does.
 
-Next: workload-level incident grouping across Pod replacements; an optional LLM
-diagnosis provider behind the existing rule-based interface; then a reproducible
-fault benchmark comparing rule-only vs. LLM-assisted diagnosis. See
+### Optional model explanation
+
+If the `zhipu-api` Secret exists (key `api-key`), the operator sends the observed
+failure reason and Pod event lines — never container logs — to Zhipu GLM
+(`ZHIPU_MODEL`, default `glm-4.5`) and asks for a JSON explanation that quotes the
+events it relies on. The result is used only if at least one quote (12+
+characters, whitespace-normalized) appears in the observed events and the action
+is unchanged; otherwise, and on any timeout (15 s) or error, the rule-based advice
+is kept. `spec.source` records `rules` or `llm`.
+
+```sh
+kubectl create secret generic zhipu-api --from-literal=api-key=<key>
+```
+
+Next: workload-level incident grouping across Pod replacements; then running the
+fault benchmark in `eval/` to compare rule-only vs. LLM-assisted diagnosis. See
 [the development roadmap](docs/ROADMAP.md) for acceptance criteria.

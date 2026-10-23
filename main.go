@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"ai-operator/ai"
 	v1 "ai-operator/api/v1"
 	"ai-operator/internal/controller"
 	"ai-operator/web"
@@ -64,13 +65,22 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool) error
 	if err != nil {
 		return err
 	}
+	pod := &controller.PodReconciler{
+		Client:    mgr.GetClient(),
+		Collector: &controller.KubernetesCollector{Client: clientset},
+	}
+	// The model is optional: without a key the operator runs rules only.
+	if key := os.Getenv("ZHIPU_API_KEY"); key != "" {
+		model := os.Getenv("ZHIPU_MODEL")
+		if model == "" {
+			model = "glm-4.5"
+		}
+		pod.Refiner = &ai.Refiner{APIKey: key, Model: model, HTTP: &http.Client{Timeout: 15 * time.Second}}
+	}
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("pod-detection").
 		For(&corev1.Pod{}).
-		Complete(&controller.PodReconciler{
-			Client:    mgr.GetClient(),
-			Collector: &controller.KubernetesCollector{Client: clientset},
-		}); err != nil {
+		Complete(pod); err != nil {
 		return err
 	}
 	if err := ctrl.NewControllerManagedBy(mgr).

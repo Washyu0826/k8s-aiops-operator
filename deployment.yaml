@@ -36,6 +36,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # Optional: without this Secret the operator runs rule-based diagnosis only.
+            - name: ZHIPU_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: zhipu-api
+                  key: api-key
+                  optional: true
           ports:
             - name: http
               containerPort: 8081

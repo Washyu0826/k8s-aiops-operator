@@ -34,9 +34,15 @@ type EvidenceCollector interface {
 	Collect(context.Context, *corev1.Pod, string) Evidence
 }
 
+type Refiner interface {
+	Refine(context.Context, ai.Input, ai.Advice) (ai.Advice, error)
+}
+
 type PodReconciler struct {
 	client.Client
 	Collector EvidenceCollector
+	// Refiner is optional. When it fails, the rule-based advice is kept.
+	Refiner Refiner
 }
 
 func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -68,7 +74,19 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		if err := ctx.Err(); err != nil {
 			return ctrl.Result{}, err
 		}
-		advice := ai.Diagnose(ai.Input{Reason: failure.Reason, Events: evidence.Events, Logs: evidence.Logs})
+		input := ai.Input{Reason: failure.Reason, Events: evidence.Events, Logs: evidence.Logs}
+		advice := ai.Diagnose(input)
+		source := "rules"
+		if r.Refiner != nil {
+			refineCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			refined, err := r.Refiner.Refine(refineCtx, input, advice)
+			cancel()
+			// The model may only reword the explanation; a changed action is discarded.
+			if err == nil && refined.Action == advice.Action {
+				advice, source = refined, "llm"
+			}
+			// Fall back silently: the error text can echo model output, so it is not logged.
+		}
 		fix := &v1.FixSuggestion{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: name, Namespace: pod.Namespace,
@@ -78,7 +96,7 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 				Problem: advice.Problem, Reason: advice.Reason,
 				Suggestion: advice.Suggestion, Action: advice.Action,
 				PodName: pod.Name, PodNamespace: pod.Namespace, PodUID: string(pod.UID),
-				ContainerName: failure.Container, FailureReason: failure.Reason, Fingerprint: fingerprint, Source: "rules",
+				ContainerName: failure.Container, FailureReason: failure.Reason, Fingerprint: fingerprint, Source: source,
 				Evidence: append(advice.Evidence, evidence.Warnings...),
 			},
 		}
