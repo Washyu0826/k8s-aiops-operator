@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-crashloop
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: chaos-crashloop}
+  template:
+    metadata:
+      labels: {app: chaos-crashloop}
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sh", "-c", "echo boom; exit 1"]

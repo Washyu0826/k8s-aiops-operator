@@ -1,0 +1,18 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-oom
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: chaos-oom}
+  template:
+    metadata:
+      labels: {app: chaos-oom}
+    spec:
+      containers:
+        - name: app
+          image: python:3.12-alpine
+          command: ["python", "-c", "b = bytearray(); [b.extend(bytes(1<<20)) for _ in range(500)]"]
+          resources:
+            limits: {memory: 32Mi}

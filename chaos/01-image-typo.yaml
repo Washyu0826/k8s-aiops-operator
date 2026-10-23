@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-image-typo
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: chaos-image-typo}
+  template:
+    metadata:
+      labels: {app: chaos-image-typo}
+    spec:
+      containers:
+        - name: app
+          image: nginx:1.27-alpinee
