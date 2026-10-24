@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-oom-fixable
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: chaos-oom-fixable}
+  template:
+    metadata:
+      labels: {app: chaos-oom-fixable}
+    spec:
+      containers:
+        - name: app
+          image: python:3.12-alpine
+          # ~30 MiB of touched memory plus the interpreter: over 32Mi, well
+          # under the 48Mi the review form suggests.
+          command: ["python", "-c", "import time; b = b'x' * (30 << 20); time.sleep(3600)"]
+          resources:
+            requests: {memory: 16Mi}
+            limits: {memory: 32Mi}

@@ -48,6 +48,13 @@ spec:
                       type: string
                 causedBy:
                   type: string
+                memory:
+                  type: object
+                  properties:
+                    limit:
+                      type: string
+                    request:
+                      type: string
                 fingerprint:
                   type: string
                   pattern: '^[a-f0-9]{64}$'
@@ -85,6 +92,9 @@ spec:
                 verifyDeadline:
                   type: string
                   format: date-time
+                rolloutReadyAt:
+                  type: string
+                  format: date-time
                 completedAt:
                   type: string
                   format: date-time
@@ -116,6 +126,13 @@ spec:
                   properties:
                     image:
                       type: string
+                    memory:
+                      type: object
+                      properties:
+                        limit:
+                          type: string
+                        request:
+                          type: string
                     by:
                       type: string
                     at:
@@ -135,6 +152,17 @@ spec:
                     generation:
                       type: integer
                       format: int64
+                    container:
+                      type: string
+                    previousImage:
+                      type: string
+                    previousMemory:
+                      type: object
+                      properties:
+                        limit:
+                          type: string
+                        request:
+                          type: string
                 conditions:
                   type: array
                   x-kubernetes-list-type: map
@@ -179,9 +207,15 @@ spec:
         - name: Source
           type: string
           jsonPath: .spec.source
+        - name: Action
+          type: string
+          jsonPath: .spec.action
         - name: Approved-Image
           type: string
           jsonPath: .status.approval.image
+        - name: Approved-Memory
+          type: string
+          jsonPath: .status.approval.memory.limit
         - name: Caused-By
           type: string
           jsonPath: .spec.causedBy

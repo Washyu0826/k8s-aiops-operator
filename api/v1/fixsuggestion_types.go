@@ -26,9 +26,20 @@ type FixSuggestionSpec struct {
 	Fingerprint string      `json:"fingerprint,omitempty"`
 	// CausedBy names an earlier suggestion whose approved change preceded this
 	// failure on the same workload.
-	CausedBy string   `json:"causedBy,omitempty"`
-	Source   string   `json:"source,omitempty"`
-	Evidence []string `json:"evidence,omitempty"`
+	CausedBy string `json:"causedBy,omitempty"`
+	// Memory is the container's memory at diagnosis. It is set only when every
+	// increase_memory precondition held, and is the baseline an approved limit
+	// is bounded against.
+	Memory   *MemoryResources `json:"memory,omitempty"`
+	Source   string           `json:"source,omitempty"`
+	Evidence []string         `json:"evidence,omitempty"`
+}
+
+// MemoryResources holds Kubernetes quantity strings; Request is empty when the
+// container template sets none.
+type MemoryResources struct {
+	Limit   string `json:"limit,omitempty"`
+	Request string `json:"request,omitempty"`
 }
 
 // WorkloadRef identifies the controller that owns the failing Pods. Kind is
@@ -64,11 +75,14 @@ const (
 	PhaseResolved  = "Resolved"
 	PhaseFailed    = "Failed"
 	PhaseObsolete  = "Obsolete"
+	// PhaseRolledBack means verification failed and the operator restored the
+	// values it had changed, because nobody else changed the Deployment since.
+	PhaseRolledBack = "RolledBack"
 )
 
 func IsTerminalPhase(phase string) bool {
 	switch phase {
-	case PhaseResolved, PhaseFailed, PhaseRejected, PhaseObsolete:
+	case PhaseResolved, PhaseFailed, PhaseRejected, PhaseObsolete, PhaseRolledBack:
 		return true
 	}
 	return false
@@ -78,20 +92,29 @@ func IsTerminalPhase(phase string) bool {
 // action, including the exact parameter (e.g. the verified image reference)
 // the operator is allowed to apply. The operator never invents this value.
 type ApprovalInfo struct {
-	Image string       `json:"image,omitempty"`
-	By    string       `json:"by,omitempty"`
-	At    *metav1.Time `json:"at,omitempty"`
+	Image string `json:"image,omitempty"`
+	// Memory is the approved limit and the request scaled from it, both fixed
+	// at approval time so execution applies exactly what was reviewed.
+	Memory *MemoryResources `json:"memory,omitempty"`
+	By     string           `json:"by,omitempty"`
+	At     *metav1.Time     `json:"at,omitempty"`
 }
 
 // RemediationTarget is the workload resolved (once, at execution time) as the
 // owner to mutate, plus the generation observed immediately before the
 // mutation so rollout verification knows what "done" means.
+// Previous* hold the values the change replaced, so a rollback restores
+// exactly those and nothing else.
 type RemediationTarget struct {
 	Kind       string `json:"kind,omitempty"`
 	Name       string `json:"name,omitempty"`
 	Namespace  string `json:"namespace,omitempty"`
 	UID        string `json:"uid,omitempty"`
 	Generation int64  `json:"generation,omitempty"`
+	Container  string `json:"container,omitempty"`
+
+	PreviousImage  string           `json:"previousImage,omitempty"`
+	PreviousMemory *MemoryResources `json:"previousMemory,omitempty"`
 }
 
 type FixSuggestionStatus struct {
@@ -106,6 +129,9 @@ type FixSuggestionStatus struct {
 	Approval           *ApprovalInfo      `json:"approval,omitempty"`
 	Target             *RemediationTarget `json:"target,omitempty"`
 	VerifyDeadline     *metav1.Time       `json:"verifyDeadline,omitempty"`
+	// RolloutReadyAt starts the post-rollout observation window for actions
+	// that need one (increase_memory waits for no new OOMKilled).
+	RolloutReadyAt *metav1.Time `json:"rolloutReadyAt,omitempty"`
 	ExecutedAt         *metav1.Time       `json:"executedAt,omitempty"`
 	// CompletedAt is when the suggestion reached a terminal phase; recurrences
 	// within the cooldown after it are merged instead of opening a new one.

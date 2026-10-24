@@ -19,6 +19,11 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["get", "list", "watch", "create", "patch"]
+  - apiGroups: [""]
+    # Read-only: bounds a human-approved memory increase before it is recorded
+    # and again before it is applied.
+    resources: ["limitranges", "resourcequotas"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["replicasets"]
     # watch backs the cached reads used to resolve Pod -> ReplicaSet -> Deployment.

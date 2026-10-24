@@ -1,0 +1,25 @@
+# Optional. Lets the operator read the Node a failing Pod runs on, which is a
+# precondition for proposing increase_memory (the node must report
+# MemoryPressure=False). Without this binding OOM failures are still detected
+# and diagnosed, but only ever offered "investigate". Read-only, get only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ai-operator-node-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ai-operator-node-reader
+subjects:
+  - kind: ServiceAccount
+    name: ai-operator-sa
+    namespace: default
+roleRef:
+  kind: ClusterRole
+  name: ai-operator-node-reader
+  apiGroup: rbac.authorization.k8s.io

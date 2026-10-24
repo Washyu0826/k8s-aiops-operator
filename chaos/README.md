@@ -1,16 +1,20 @@
 # Live-cluster scenarios
 
-Six workloads for an end-to-end check of the operator on a real cluster
+Seven workloads for an end-to-end check of the operator on a real cluster
 (verified on kind v0.27.0 / Kubernetes v1.32.2, single node).
 
 | Manifest | Expected suggestion | Expected outcome after approval |
 | --- | --- | --- |
 | `01-image-typo.yaml` | `ImagePullFailure` / `fix_image` | Deployment patched to the approved image, `Resolved` after rollout |
 | `02-crashloop.yaml` | `CrashLoopBackOff` / `investigate` | No automated change |
-| `03-oom.yaml` | `OOMKilled` / `investigate` | No automated change (`increase_memory` has no executor yet) |
+| `03-oom.yaml` | `OOMKilled` / `increase_memory`* | Even 2x (64Mi) is not enough: the new revision OOMs again and the change is `RolledBack` to 32Mi |
 | `04-missing-secret.yaml` | `CreateContainerConfigError` / `investigate` | `Failed`, workload untouched |
 | `05-bare-pod-typo.yaml` | `ImagePullFailure` / `fix_image` | `Failed`: not owned by a Deployment, Pod untouched |
 | `06-healthy.yaml` | none | — |
+| `07-oom-fixable.yaml` | `OOMKilled` / `increase_memory`* | Approve the pre-filled 48Mi: `Resolved` after the rollout and the OOM-free window |
+
+\* Only with `examples/node-reader-rbac.yaml` applied; otherwise `investigate`.
+Pass `--memory-soak=2m` to shorten the observation window for a demo.
 
 ```sh
 kind create cluster --name aiops

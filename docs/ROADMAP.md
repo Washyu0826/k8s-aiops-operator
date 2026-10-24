@@ -27,7 +27,7 @@ Status: **core path done** (`fix_image` only); grouping/rollback explicitly defe
       linked follow-up and fails the original within seconds.
 - [x] Persist Proposed, Approved, Rejected, Executing, Verifying, Resolved, Failed.
       Use optimistic concurrency (`MergeFromWithOptimisticLock`) for every status
-      transition. Rollback state is intentionally NOT implemented (see below).
+      transition. `Obsolete` and `RolledBack` were added later as terminal phases.
 - [x] Start with an explicit image change to a human-approved, verified image
       reference (`ApprovalInfo.Image`, entered via the web review UI, never
       invented by the operator).
@@ -35,29 +35,30 @@ Status: **core path done** (`fix_image` only); grouping/rollback explicitly defe
       container's live image
       immediately before mutating anything, and again on every re-entry into
       `execute()` (crash/restart safe: re-checks before ever re-patching).
-- [ ] Persist attempt IDs, cooldowns, and attempt budgets. Not implemented: each
-      suggestion gets exactly one execution attempt; a `Failed` remediation
-      requires a new human decision, it is not automatically retried. This is a
-      deliberate scope cut, not an oversight — see README "Current limits".
+- [x] Attempt budgets: two failed or rolled-back changes per workload within
+      24 hours lock automated remediation for it. Each suggestion still gets one
+      attempt and is never retried automatically.
+- [x] Second action, `increase_memory`, with node/limit preconditions, a
+      1.25-2x bound checked against LimitRanges and ResourceQuotas at approval
+      and before the patch, proportional requests, and a 10-minute OOM-free
+      observation window after rollout. Verified live on kind (2026-10-24).
 - [x] Verify rollout and sustained readiness (`ObservedGeneration`, `UpdatedReplicas`,
       `ReadyReplicas`, and the Deployment's own `ProgressDeadlineExceeded`
       condition) before declaring `Resolved`. A successful PATCH alone never marks
       `Resolved`. On an Update conflict, the reconciler backs off and re-reads
       rather than overwriting a concurrent change.
-- [ ] Rollback on failure. Not implemented. A `Failed` suggestion is terminal and
-      left for a human; automatic rollback against "the expected revision" needs
-      more design (what counts as a safe revision to roll back to when another
-      actor may have since changed the Deployment) than this phase's time budget
-      allowed. Tracked as follow-up work, not silently skipped.
+- [x] Conditional rollback: on failed verification, restore exactly the values
+      recorded before the patch, only if the Deployment's generation is still the
+      one our patch produced; otherwise stop at `Failed` for a human.
 - Acceptance (met): controller restart/repeated reconciles do not execute twice
   (`TestExecuteResumingFromExecutingDoesNotDoublePatch`); an unowned Pod or a
   cleared failure fails closed/abstains rather than guessing
   (`TestExecuteFailsWhenPodHasNoDeploymentOwner`,
   `TestExecuteAbstainsWhenFailureNoLongerObserved`); a missed rollout deadline or
   an explicit `ProgressDeadlineExceeded` both fail rather than hang
-  (`TestVerifyFailsAfterDeadline`, `TestVerifyFailsOnProgressDeadlineExceeded`).
-  Acceptance NOT met: "rollback only runs against the expected revision" — there
-  is no rollback at all yet.
+  (`TestVerificationFailureRollsBackUnchangedDeployment`); rollback only runs
+  against the expected revision
+  (`TestVerificationFailureDoesNotRollBackAfterAnotherChange`).
 
 ## 3. Evidence-based AI assistance
 

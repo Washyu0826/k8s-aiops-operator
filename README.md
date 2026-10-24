@@ -32,14 +32,32 @@ model can reword the explanation, but never chooses the action.
   `Rejected` → `Executing` → `Verifying` → `Resolved`/`Failed`, plus `Obsolete` when
   the workload itself is gone) that survives an
   operator restart: it resumes from live cluster state instead of in-memory state.
-- Supports one controlled remediation action end to end: `fix_image`. A human
-  reviews the evidence in the web UI and supplies the exact image reference to
-  apply; the operator re-checks that the Deployment is the same object (UID) and
-  that a Pod of it still shows the diagnosed failure, patches only that container's
-  image, then polls the Deployment's own rollout status (not just "the PATCH
-  returned 200") before marking the suggestion `Resolved` or `Failed`.
-  A bare Pod with no Deployment owner, or a failure that already cleared,
-  cause the operator to abstain rather than guess.
+- Supports two controlled remediation actions end to end, `fix_image` and
+  `increase_memory`. A human reviews the evidence in the web UI and supplies the
+  exact image reference or memory limit to apply; the operator re-checks that the Deployment is the same object (UID) and
+  that a Pod of it still shows the diagnosed failure, patches only that container,
+  then polls the Deployment's own rollout status (not just "the PATCH returned
+  200") before marking the suggestion `Resolved`. A bare Pod with no Deployment
+  owner, or a failure that already cleared, cause the operator to abstain rather
+  than guess.
+- `increase_memory` is proposed only when the container was `OOMKilled`, has a
+  memory limit in its template, and runs on a node reporting
+  `MemoryPressure=False` (reading the Node needs the optional
+  `examples/node-reader-rbac.yaml`; without it, or if the read fails, OOM failures
+  are only offered `investigate`). The approved limit must be 1.25-2x the
+  diagnosed one and fit every Container LimitRange maximum and the namespace
+  ResourceQuotas across all replicas; the form pre-fills 1.5x and an explicit
+  request scales with the limit. The policy is checked at approval and again
+  before the patch. The change counts as `Resolved` only after the rollout and an
+  observation window (`--memory-soak`, default 10 minutes) without a new
+  `OOMKilled`.
+- If verification fails (deadline, progress deadline, a follow-up failure, or a
+  new OOM during the window), the operator restores exactly the values it changed
+  (phase `RolledBack`), but only if the Deployment's generation is still the one
+  its own patch produced. If anyone else changed the Deployment since, it stops at
+  `Failed` and leaves the decision to a human. After two failed or rolled-back
+  changes on a workload within 24 hours, further approvals fail before any
+  mutation.
 - Uses namespace-scoped RBAC, leader election, health probes, graceful shutdown,
   a non-root container, and a paginated JSON API plus a minimal HTML review page.
 
@@ -172,6 +190,7 @@ if `fix_image` is approved without an image reference.
 | `--http-address` | `127.0.0.1:8081` | Suggestion API listen address |
 | `--probe-address` | `:8082` | `/healthz` and `/readyz` |
 | `--leader-elect` | `true` | Namespace-scoped coordination lease |
+| `--memory-soak` | `10m` | OOM-free window a memory increase must survive after rollout |
 
 In the Deployment, the namespace comes from the downward API and the HTTP listener
 binds to `:8081` for port forwarding. No AI API key is required.
@@ -206,19 +225,19 @@ Pods are affected, so what a reviewer approves does not change underneath them.
 The 30-minute cooldown is fixed. A recurrence merged into a closed suggestion
 updates its affected Pods but does not reopen it.
 
-Only `fix_image` has an executor, and only for Pods owned (via ReplicaSet) by a
-Deployment; StatefulSets, DaemonSets, and bare Pods are correctly refused, not
-guessed at. There is no automatic rollback on a failed verification — a `Failed`
-suggestion requires a human to intervene; the ROADMAP's "rollback only against the
-expected revision" is deliberately deferred rather than half-implemented. Each
-suggestion gets exactly one execution attempt; there is no retry/cooldown budget
-for re-attempting after a `Failed` remediation.
+Executors only patch Deployments; StatefulSets, DaemonSets, and bare Pods are
+refused, not guessed at. Each suggestion gets one execution attempt and is never
+retried automatically. A rollback is not itself verified beyond the API accepting
+it. After a rollback, the follow-up suggestion for the abandoned revision stays
+`Proposed`; approving it fails safely because the live limit or image no longer
+matches its baseline. A memory limit that comes from a LimitRange default rather
+than the template is not patched.
 
 The rules consume structured status. Logs/events are collected for the future
 diagnostic interface, but this release records only their availability and does
-not claim to infer a root cause from their contents. OOMKilled does not establish
-that increasing a container limit is appropriate — `increase_memory` has no
-executor yet, only `fix_image` does.
+not claim to infer a root cause from their contents. OOMKilled alone does not
+establish that a larger limit is appropriate, which is why `increase_memory`
+needs the node and limit preconditions above and a human-chosen value.
 
 ### Optional model explanation
 
@@ -234,6 +253,5 @@ is kept. `spec.source` records `rules` or `llm`.
 kubectl create secret generic zhipu-api --from-literal=api-key=<key>
 ```
 
-Next: the `increase_memory` action with conditional rollback; then running the
-fault benchmark in `eval/` to compare rule-only vs. LLM-assisted diagnosis. See
+Next: running the fault benchmark in `eval/` to compare rule-only vs. LLM-assisted diagnosis. See
 [the development roadmap](docs/ROADMAP.md) for acceptance criteria.

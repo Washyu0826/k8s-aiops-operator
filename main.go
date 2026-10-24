@@ -25,21 +25,23 @@ import (
 func main() {
 	var namespace, httpAddress, probeAddress string
 	var leaderElection bool
+	var memorySoak time.Duration
 	flag.StringVar(&namespace, "namespace", "default", "Namespace to observe and store suggestions in")
 	flag.StringVar(&httpAddress, "http-address", "127.0.0.1:8081", "Suggestion API listen address")
 	flag.StringVar(&probeAddress, "probe-address", ":8082", "Health probe listen address")
 	flag.BoolVar(&leaderElection, "leader-elect", true, "Use a namespace-scoped leader lease")
+	flag.DurationVar(&memorySoak, "memory-soak", 10*time.Minute, "How long a memory increase must run without a new OOMKilled before it is Resolved")
 	logOptions := zap.Options{}
 	logOptions.BindFlags(flag.CommandLine)
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&logOptions)))
-	if err := run(namespace, httpAddress, probeAddress, leaderElection); err != nil {
+	if err := run(namespace, httpAddress, probeAddress, leaderElection, memorySoak); err != nil {
 		ctrl.Log.Error(err, "operator stopped")
 		os.Exit(1)
 	}
 }
 
-func run(namespace, httpAddress, probeAddress string, leaderElection bool) error {
+func run(namespace, httpAddress, probeAddress string, leaderElection bool, memorySoak time.Duration) error {
 	if namespace == "" {
 		return fmt.Errorf("namespace must not be empty")
 	}
@@ -68,6 +70,9 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool) error
 	pod := &controller.PodReconciler{
 		Client:    mgr.GetClient(),
 		Collector: &controller.KubernetesCollector{Client: clientset},
+		// Uncached: the optional node-reader ClusterRole grants get only. A
+		// Forbidden read means no memory change is ever proposed.
+		Nodes: mgr.GetAPIReader(),
 	}
 	// The model is optional: without a key the operator runs rules only.
 	if key := os.Getenv("ZHIPU_API_KEY"); key != "" {
@@ -92,7 +97,7 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool) error
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("fixsuggestion-remediation").
 		For(&v1.FixSuggestion{}).
-		Complete(&controller.RemediationReconciler{Client: mgr.GetClient()}); err != nil {
+		Complete(&controller.RemediationReconciler{Client: mgr.GetClient(), MemorySoak: memorySoak}); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {

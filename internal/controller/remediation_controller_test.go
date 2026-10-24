@@ -119,6 +119,7 @@ func TestExecuteResumingFromExecutingDoesNotDoublePatch(t *testing.T) {
 	pod := podOwnedBy("default", "web-pod", "pod-1", "web-rs", "ErrImagePull")
 	fix := approvedSuggestion("pod-1")
 	fix.Status.Phase = v1.PhaseExecuting
+	fix.Status.Target = &v1.RemediationTarget{Kind: "Deployment", Name: "web", Namespace: "default", UID: "deploy-1", Container: "app", PreviousImage: "registry.invalid/bad:missing"}
 	c := testClient(t, deployment, rs, pod, fix)
 	r := &RemediationReconciler{Client: c}
 
@@ -131,7 +132,10 @@ func TestExecuteResumingFromExecutingDoesNotDoublePatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Status.Phase != v1.PhaseVerifying {
-		t.Fatalf("expected resumed execution to reach Verifying, got %s", got.Status.Phase)
+		t.Fatalf("expected resumed execution to reach Verifying, got %s: %s", got.Status.Phase, got.Status.Message)
+	}
+	if got.Status.Target.PreviousImage != "registry.invalid/bad:missing" {
+		t.Fatalf("resume overwrote the rollback point: %q", got.Status.Target.PreviousImage)
 	}
 }
 
@@ -263,7 +267,10 @@ func verifyingSuggestion(generation int64, deadline time.Time) *v1.FixSuggestion
 		Status: v1.FixSuggestionStatus{
 			Phase:          v1.PhaseVerifying,
 			VerifyDeadline: &dl,
-			Target:         &v1.RemediationTarget{Kind: "Deployment", Name: "web", Namespace: "default", Generation: generation},
+			Target: &v1.RemediationTarget{
+				Kind: "Deployment", Name: "web", Namespace: "default", Generation: generation,
+				Container: "app", PreviousImage: "registry.invalid/bad:missing",
+			},
 		},
 	}
 }
@@ -312,16 +319,62 @@ func TestVerifyRequeuesBeforeDeadlineWhenNotReady(t *testing.T) {
 	}
 }
 
-func TestVerifyFailsWhenChangeCausedNewFailure(t *testing.T) {
-	ctx := context.Background()
-	deployment := deploymentFixture("default", "web", 5, "registry.example/wrong:v2")
-	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 5, UpdatedReplicas: 0, ReadyReplicas: 0, Replicas: 1}
-	fix := verifyingSuggestion(5, time.Now().Add(time.Minute))
-	followUp := &v1.FixSuggestion{ObjectMeta: metav1.ObjectMeta{
-		Name: "fix-follow-up-1", Namespace: "default", Labels: map[string]string{CausedByLabel: "fix-1"},
-	}}
-	c := testClient(t, deployment, fix, followUp)
+// Each verification failure rolls the image back when nobody else changed the
+// Deployment after our patch (its generation is still the recorded one).
+func TestVerificationFailureRollsBackUnchangedDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   appsv1.DeploymentStatus
+		deadline time.Duration
+		followUp bool
+		want     string
+	}{
+		{name: "follow-up failure", status: appsv1.DeploymentStatus{ObservedGeneration: 5, Replicas: 1}, deadline: time.Minute, followUp: true, want: "fix-follow-up-1"},
+		{name: "missed deadline", status: appsv1.DeploymentStatus{ObservedGeneration: 5, UpdatedReplicas: 1, Replicas: 1}, deadline: -time.Minute, want: "verification deadline"},
+		{name: "progress deadline", status: appsv1.DeploymentStatus{ObservedGeneration: 5, Replicas: 1, Conditions: []appsv1.DeploymentCondition{{
+			Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+		}}}, deadline: time.Hour, want: "progress deadline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			deployment := deploymentFixture("default", "web", 5, "registry.example/wrong:v2")
+			deployment.Status = tc.status
+			fix := verifyingSuggestion(5, time.Now().Add(tc.deadline))
+			objects := []client.Object{deployment, fix}
+			if tc.followUp {
+				objects = append(objects, &v1.FixSuggestion{ObjectMeta: metav1.ObjectMeta{
+					Name: "fix-follow-up-1", Namespace: "default", Labels: map[string]string{CausedByLabel: "fix-1"},
+				}})
+			}
+			c := testClient(t, objects...)
+			if _, err := (&RemediationReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
+				t.Fatal(err)
+			}
+			got := &v1.FixSuggestion{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Phase != v1.PhaseRolledBack || !strings.Contains(got.Status.Message, tc.want) || got.Status.CompletedAt == nil {
+				t.Fatalf("expected RolledBack mentioning %q, got %s: %s", tc.want, got.Status.Phase, got.Status.Message)
+			}
+			restored := &appsv1.Deployment{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(deployment), restored); err != nil {
+				t.Fatal(err)
+			}
+			if image := restored.Spec.Template.Spec.Containers[0].Image; image != "registry.invalid/bad:missing" {
+				t.Fatalf("image was not restored: %s", image)
+			}
+		})
+	}
+}
 
+func TestVerificationFailureDoesNotRollBackAfterAnotherChange(t *testing.T) {
+	ctx := context.Background()
+	// Someone edited the Deployment after our patch at generation 5.
+	deployment := deploymentFixture("default", "web", 6, "registry.example/someone-else:v3")
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 6, UpdatedReplicas: 1, Replicas: 1}
+	fix := verifyingSuggestion(5, time.Now().Add(-time.Minute))
+	c := testClient(t, deployment, fix)
 	if _, err := (&RemediationReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 		t.Fatal(err)
 	}
@@ -329,59 +382,21 @@ func TestVerifyFailsWhenChangeCausedNewFailure(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status.Phase != v1.PhaseFailed || !strings.Contains(got.Status.Message, "fix-follow-up-1") {
-		t.Fatalf("expected Failed naming the follow-up incident, got %s: %s", got.Status.Phase, got.Status.Message)
+	if got.Status.Phase != v1.PhaseFailed || !strings.Contains(got.Status.Message, "not rolled back") {
+		t.Fatalf("expected Failed without rollback, got %s: %s", got.Status.Phase, got.Status.Message)
 	}
-}
-
-func TestVerifyFailsAfterDeadline(t *testing.T) {
-	ctx := context.Background()
-	deployment := deploymentFixture("default", "web", 5, "registry.example/good:v1")
-	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 5, UpdatedReplicas: 1, ReadyReplicas: 0, Replicas: 1}
-	fix := verifyingSuggestion(5, time.Now().Add(-time.Minute))
-	c := testClient(t, deployment, fix)
-	r := &RemediationReconciler{Client: c}
-
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
+	unchanged := &appsv1.Deployment{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(deployment), unchanged); err != nil {
 		t.Fatal(err)
 	}
-	got := &v1.FixSuggestion{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.Phase != v1.PhaseFailed {
-		t.Fatalf("expected a missed deadline to fail, got %s", got.Status.Phase)
-	}
-}
-
-func TestVerifyFailsOnProgressDeadlineExceeded(t *testing.T) {
-	ctx := context.Background()
-	deployment := deploymentFixture("default", "web", 5, "registry.example/good:v1")
-	deployment.Status = appsv1.DeploymentStatus{
-		ObservedGeneration: 5, UpdatedReplicas: 0, ReadyReplicas: 0, Replicas: 1,
-		Conditions: []appsv1.DeploymentCondition{{
-			Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
-		}},
-	}
-	fix := verifyingSuggestion(5, time.Now().Add(time.Hour))
-	c := testClient(t, deployment, fix)
-	r := &RemediationReconciler{Client: c}
-
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
-		t.Fatal(err)
-	}
-	got := &v1.FixSuggestion{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.Phase != v1.PhaseFailed {
-		t.Fatalf("expected exceeded progress deadline to fail immediately, got %s", got.Status.Phase)
+	if image := unchanged.Spec.Template.Spec.Containers[0].Image; image != "registry.example/someone-else:v3" {
+		t.Fatalf("another actor's change was overwritten: %s", image)
 	}
 }
 
 func TestReconcileIgnoresTerminalAndUnapprovedPhases(t *testing.T) {
 	ctx := context.Background()
-	for _, phase := range []string{"", v1.PhaseProposed, v1.PhaseRejected, v1.PhaseResolved, v1.PhaseFailed, v1.PhaseObsolete} {
+	for _, phase := range []string{"", v1.PhaseProposed, v1.PhaseRejected, v1.PhaseResolved, v1.PhaseFailed, v1.PhaseObsolete, v1.PhaseRolledBack} {
 		fix := &v1.FixSuggestion{
 			ObjectMeta: metav1.ObjectMeta{Name: "fix-1", Namespace: "default"},
 			Status:     v1.FixSuggestionStatus{Phase: phase},

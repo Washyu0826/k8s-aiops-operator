@@ -11,7 +11,12 @@ import (
 	"time"
 
 	v1 "ai-operator/api/v1"
+	"ai-operator/internal/memory"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -63,7 +68,19 @@ func ListSuggestionsHandler(reader client.Reader, namespace string) http.Handler
 // approve/reject form for suggestions still awaiting a human decision. It is
 // intentionally dependency-free (no JS framework) so it also works over a
 // plain kubectl port-forward.
-var indexTemplate = template.Must(template.New("index").Parse(`<!DOCTYPE html>
+var indexTemplate = template.Must(template.New("index").Funcs(template.FuncMap{
+	"suggestedMemory": func(m *v1.MemoryResources) string {
+		if m == nil {
+			return ""
+		}
+		limit, err := resource.ParseQuantity(m.Limit)
+		if err != nil {
+			return ""
+		}
+		suggested := memory.Suggested(limit)
+		return suggested.String()
+	},
+}).Parse(`<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -76,6 +93,7 @@ tr.phase-Failed { background: #fdecea; }
 tr.phase-Resolved { background: #eaf7ea; }
 tr.phase-Verifying, tr.phase-Executing { background: #fff8e1; }
 tr.phase-Rejected, tr.phase-Obsolete { background: #f0f0f0; color: #777; }
+tr.phase-RolledBack { background: #fdf3e1; }
 .warn { color: #a61b1b; }
 form { margin: 0 0 4px 0; }
 input[type=text] { width: 15rem; }
@@ -101,6 +119,8 @@ small { color: #666; }
   {{if eq .Status.Phase "Proposed"}}
     <form method="post" action="/suggestions/{{.Name}}/approve">
       {{if eq .Spec.Action "fix_image"}}<input type="text" name="image" placeholder="verified image reference" required>{{end}}
+      {{if and (eq .Spec.Action "increase_memory") .Spec.Memory}}<input type="text" name="memoryLimit" value="{{suggestedMemory .Spec.Memory}}" required>
+        <br><small>current limit {{.Spec.Memory.Limit}}; allowed 1.25x&ndash;2x; the request scales with it</small><br>{{end}}
       <input type="text" name="approvedBy" placeholder="your name">
       <button type="submit">Approve</button>
     </form>
@@ -194,11 +214,20 @@ func ApproveHandler(writer client.Client, namespace string) http.HandlerFunc {
 			http.Error(w, "an approved image reference is required for the fix_image action", http.StatusBadRequest)
 			return
 		}
+		var approvedMemory *v1.MemoryResources
+		if fix.Spec.Action == "increase_memory" {
+			var status int
+			var err error
+			if approvedMemory, status, err = approveMemory(ctx, writer, fix, strings.TrimSpace(r.FormValue("memoryLimit"))); err != nil {
+				http.Error(w, err.Error(), status)
+				return
+			}
+		}
 		base := fix.DeepCopy()
 		now := metav1.Now()
 		fix.Status.Phase = v1.PhaseApproved
 		fix.Status.Message = "approved by " + approvedBy
-		fix.Status.Approval = &v1.ApprovalInfo{Image: image, By: approvedBy, At: &now}
+		fix.Status.Approval = &v1.ApprovalInfo{Image: image, Memory: approvedMemory, By: approvedBy, At: &now}
 		if err := writer.Status().Patch(ctx, fix, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 			if apierrors.IsConflict(err) {
 				http.Error(w, "suggestion changed concurrently; reload and try again", http.StatusConflict)
@@ -266,3 +295,46 @@ func RejectHandler(writer client.Client, namespace string) http.HandlerFunc {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}
 }
+
+// approveMemory validates a requested limit against the diagnosed baseline,
+// the namespace LimitRanges and ResourceQuotas, and returns the limit plus the
+// proportionally scaled request to record on the approval.
+func approveMemory(ctx context.Context, reader client.Reader, fix *v1.FixSuggestion, limit string) (*v1.MemoryResources, int, error) {
+	if fix.Spec.Memory == nil {
+		return nil, http.StatusConflict, fmt.Errorf("this suggestion has no diagnosed memory baseline")
+	}
+	if limit == "" {
+		return nil, http.StatusBadRequest, fmt.Errorf("a memory limit is required for the increase_memory action")
+	}
+	replicas := int32(1)
+	if fix.Spec.Workload.Kind == "Deployment" {
+		deployment := &appsv1.Deployment{}
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: fix.Namespace, Name: fix.Spec.Workload.Name}, deployment); err != nil {
+			return nil, http.StatusServiceUnavailable, fmt.Errorf("the Deployment could not be read to size the change")
+		}
+		if deployment.Spec.Replicas != nil {
+			replicas = *deployment.Spec.Replicas
+		}
+	}
+	plan, err := memory.NewPlan(*fix.Spec.Memory, limit, replicas)
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	limitRanges := &corev1.LimitRangeList{}
+	quotas := &corev1.ResourceQuotaList{}
+	if err := reader.List(ctx, limitRanges, client.InNamespace(fix.Namespace)); err != nil {
+		return nil, http.StatusServiceUnavailable, fmt.Errorf("LimitRanges could not be read")
+	}
+	if err := reader.List(ctx, quotas, client.InNamespace(fix.Namespace)); err != nil {
+		return nil, http.StatusServiceUnavailable, fmt.Errorf("ResourceQuotas could not be read")
+	}
+	if err := plan.Validate(limitRanges.Items, quotas.Items); err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	approved := &v1.MemoryResources{Limit: plan.NewLimit.String()}
+	if !plan.NewRequest.IsZero() {
+		approved.Request = plan.NewRequest.String()
+	}
+	return approved, 0, nil
+}
+

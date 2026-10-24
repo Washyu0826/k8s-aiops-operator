@@ -44,6 +44,9 @@ type PodReconciler struct {
 	Collector EvidenceCollector
 	// Refiner is optional. When it fails, the rule-based advice is kept.
 	Refiner Refiner
+	// Nodes reads Nodes for the increase_memory precondition; optional. It
+	// should be an uncached reader: the operator only has get on nodes.
+	Nodes client.Reader
 	// Now defaults to time.Now; overridable so tests can control the cooldown.
 	Now func() time.Time
 }
@@ -119,6 +122,18 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 	}
 	input := ai.Input{Reason: failure.Reason, Events: evidence.Events, Logs: evidence.Logs}
 	advice := ai.Diagnose(input)
+	var baseline *v1.MemoryResources
+	if failure.Reason == "OOMKilled" {
+		var why string
+		if baseline, why = memoryBaseline(ctx, r.Nodes, pod, failure.Container); baseline != nil {
+			advice.Action = "increase_memory"
+			advice.Suggestion = fmt.Sprintf("The container exceeded its own %s limit on a node without memory pressure. "+
+				"Approve a limit between 1.25x and 2x the current one; the request scales with it.", baseline.Limit)
+			advice.Evidence = append(advice.Evidence, "increase_memory preconditions held: OOMKilled, memory limit "+baseline.Limit+", node MemoryPressure=False.")
+		} else {
+			advice.Evidence = append(advice.Evidence, "No memory change offered: "+why+".")
+		}
+	}
 	source := "rules"
 	if r.Refiner != nil {
 		refineCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -155,7 +170,7 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 			Suggestion: advice.Suggestion, Action: advice.Action,
 			PodName: pod.Name, PodNamespace: pod.Namespace, PodUID: string(pod.UID),
 			ContainerName: failure.Container, FailureReason: failure.Reason, FailureFamily: family,
-			Workload: workload, Fingerprint: fingerprint, CausedBy: causedBy, Source: source,
+			Workload: workload, Fingerprint: fingerprint, CausedBy: causedBy, Memory: baseline, Source: source,
 			Evidence: append(advice.Evidence, evidence.Warnings...),
 		},
 	}

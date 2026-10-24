@@ -8,6 +8,10 @@ import (
 func (in *FixSuggestion) DeepCopyInto(out *FixSuggestion) {
 	*out = *in
 	in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
+	if in.Spec.Memory != nil {
+		memory := *in.Spec.Memory
+		out.Spec.Memory = &memory
+	}
 	if in.Spec.Evidence != nil {
 		out.Spec.Evidence = append([]string{}, in.Spec.Evidence...)
 	}
@@ -16,6 +20,7 @@ func (in *FixSuggestion) DeepCopyInto(out *FixSuggestion) {
 	out.Status.VerifyDeadline = in.Status.VerifyDeadline.DeepCopy()
 	out.Status.ExecutedAt = in.Status.ExecutedAt.DeepCopy()
 	out.Status.CompletedAt = in.Status.CompletedAt.DeepCopy()
+	out.Status.RolloutReadyAt = in.Status.RolloutReadyAt.DeepCopy()
 	out.Status.LastSeen = in.Status.LastSeen.DeepCopy()
 	if in.Status.AffectedPods != nil {
 		out.Status.AffectedPods = make([]AffectedPod, len(in.Status.AffectedPods))
@@ -30,10 +35,18 @@ func (in *FixSuggestion) DeepCopyInto(out *FixSuggestion) {
 	if in.Status.Approval != nil {
 		approval := *in.Status.Approval
 		approval.At = in.Status.Approval.At.DeepCopy()
+		if in.Status.Approval.Memory != nil {
+			memory := *in.Status.Approval.Memory
+			approval.Memory = &memory
+		}
 		out.Status.Approval = &approval
 	}
 	if in.Status.Target != nil {
 		target := *in.Status.Target
+		if in.Status.Target.PreviousMemory != nil {
+			memory := *in.Status.Target.PreviousMemory
+			target.PreviousMemory = &memory
+		}
 		out.Status.Target = &target
 	}
 }

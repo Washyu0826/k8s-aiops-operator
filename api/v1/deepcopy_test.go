@@ -54,3 +54,24 @@ func TestDeepCopyIsolatesAffectedPods(t *testing.T) {
 		t.Fatal("deep copy shares affected-pod state with the original")
 	}
 }
+
+func TestDeepCopyIsolatesMemoryResources(t *testing.T) {
+	now := metav1.Now()
+	original := &FixSuggestion{
+		Spec: FixSuggestionSpec{Memory: &MemoryResources{Limit: "32Mi"}},
+		Status: FixSuggestionStatus{
+			RolloutReadyAt: now.DeepCopy(),
+			Approval:       &ApprovalInfo{Memory: &MemoryResources{Limit: "48Mi"}},
+			Target:         &RemediationTarget{PreviousMemory: &MemoryResources{Limit: "32Mi"}},
+		},
+	}
+	copy := original.DeepCopy()
+	copy.Spec.Memory.Limit = "changed"
+	copy.Status.Approval.Memory.Limit = "changed"
+	copy.Status.Target.PreviousMemory.Limit = "changed"
+	copy.Status.RolloutReadyAt.Time = now.Add(time.Hour)
+	if original.Spec.Memory.Limit != "32Mi" || original.Status.Approval.Memory.Limit != "48Mi" ||
+		original.Status.Target.PreviousMemory.Limit != "32Mi" || !original.Status.RolloutReadyAt.Equal(&now) {
+		t.Fatal("deep copy shares memory state with the original")
+	}
+}

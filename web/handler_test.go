@@ -14,6 +14,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 func TestSuggestionsAreScopedAndReadOnly(t *testing.T) {
@@ -76,6 +79,12 @@ func writerClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).
@@ -195,3 +204,86 @@ func TestPaginationAndRequestCancellation(t *testing.T) {
 		t.Fatal("unexpected cancellation response")
 	}
 }
+
+func memorySuggestion() *v1.FixSuggestion {
+	fix := proposedSuggestion("increase_memory")
+	fix.Spec.Workload = v1.WorkloadRef{Kind: "Deployment", Name: "web", UID: "deploy-1"}
+	fix.Spec.Memory = &v1.MemoryResources{Limit: "32Mi", Request: "16Mi"}
+	return fix
+}
+
+func memoryDeployment(replicas int32) *appsv1.Deployment {
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "deploy-1"},
+		Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
+	}
+}
+
+func postMemoryApproval(t *testing.T, c client.Client, limit string) *httptest.ResponseRecorder {
+	t.Helper()
+	form := url.Values{"memoryLimit": {limit}, "approvedBy": {"tester"}}
+	req := withPathValue(httptest.NewRequest(http.MethodPost, "/suggestions/fix-1/approve", strings.NewReader(form.Encode())), "name", "fix-1")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recorder := httptest.NewRecorder()
+	ApproveHandler(c, "default")(recorder, req)
+	return recorder
+}
+
+func TestApproveMemoryRecordsLimitAndScaledRequest(t *testing.T) {
+	c := writerClient(t, memorySuggestion(), memoryDeployment(2))
+	if rec := postMemoryApproval(t, c, "48Mi"); rec.Code != http.StatusSeeOther {
+		t.Fatalf("approve returned %d: %s", rec.Code, rec.Body.String())
+	}
+	got := &v1.FixSuggestion{}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "fix-1"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != v1.PhaseApproved || got.Status.Approval.Memory == nil ||
+		got.Status.Approval.Memory.Limit != "48Mi" || got.Status.Approval.Memory.Request != "24Mi" {
+		t.Fatalf("unexpected approval: %+v", got.Status.Approval)
+	}
+}
+
+func TestApproveMemoryRejectsValuesOutsidePolicy(t *testing.T) {
+	quota := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: "default"},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceLimitsMemory: resource.MustParse("90Mi")}},
+		Status:     corev1.ResourceQuotaStatus{Used: corev1.ResourceList{corev1.ResourceLimitsMemory: resource.MustParse("64Mi")}},
+	}
+	for name, tc := range map[string]struct {
+		limit string
+		extra []client.Object
+		want  string
+	}{
+		"missing":       {limit: "", want: "required"},
+		"too small":     {limit: "36Mi", want: "between 1.25x and 2x"},
+		"too large":     {limit: "128Mi", want: "between 1.25x and 2x"},
+		"not quantity":  {limit: "a lot", want: "not a memory quantity"},
+		"over quota x2": {limit: "48Mi", extra: []client.Object{quota}, want: "ResourceQuota team"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := writerClient(t, append([]client.Object{memorySuggestion(), memoryDeployment(2)}, tc.extra...)...)
+			rec := postMemoryApproval(t, c, tc.limit)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("got %d %q, want 400 mentioning %q", rec.Code, rec.Body.String(), tc.want)
+			}
+			got := &v1.FixSuggestion{}
+			if err := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "fix-1"}, got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.Phase != v1.PhaseProposed {
+				t.Fatalf("a rejected value changed the phase to %s", got.Status.Phase)
+			}
+		})
+	}
+}
+
+func TestIndexPrefillsSuggestedMemory(t *testing.T) {
+	c := writerClient(t, memorySuggestion())
+	rec := httptest.NewRecorder()
+	IndexHandler(c, "default")(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(rec.Body.String(), `name="memoryLimit" value="48Mi"`) {
+		t.Fatalf("expected a 48Mi pre-filled limit, body:\n%s", rec.Body.String())
+	}
+}
+
