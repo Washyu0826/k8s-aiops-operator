@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	v1 "ai-operator/api/v1"
+	"ai-operator/internal/memory"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -339,6 +342,12 @@ func validateManifest(t *testing.T, path string, e expectation) {
 				next, parseErr := resource.ParseQuantity(e.Params["memoryLimit"])
 				if !found || old.Sign() <= 0 || parseErr != nil || next.Cmp(old) <= 0 {
 					t.Error("memory repair must increase an existing positive limit")
+				}
+				// The expected value must be one the approval API would accept.
+				if plan, err := memory.NewPlan(v1.MemoryResources{Limit: old.String()}, e.Params["memoryLimit"], 1); err != nil {
+					t.Error(err)
+				} else if err := plan.Validate(nil, nil); err != nil {
+					t.Errorf("params.memoryLimit violates the memory policy: %v", err)
 				}
 			}
 		}

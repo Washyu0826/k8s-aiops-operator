@@ -14,4 +14,4 @@ keyEvidence:
   - "allocating 96 MiB (chunks)"
 nativeRecovery: "never"
 reviewed: false
-notes: "The program allocates and touches 96 MiB, plus interpreter overhead; the container limit is 64Mi. The proposed 192Mi accommodates this bounded allocation. Observe terminated OOMKilled or CrashLoopBackOff with last termination OOMKilled. Logs provide the allocation marker; OOMKilled must also be confirmed in Pod status. No node-pressure assumption. increase_memory describes the evaluation target; the baseline executor does not implement it yet."
+notes: "The program allocates and touches 96 MiB, plus interpreter overhead; the container limit is 64Mi. The proposed 192Mi accommodates this bounded allocation. Observe terminated OOMKilled or CrashLoopBackOff with last termination OOMKilled. Logs provide the allocation marker; OOMKilled must also be confirmed in Pod status. No node-pressure assumption."

@@ -22,7 +22,7 @@ spec:
           command:
             - "sh"
             - "-c"
-            - "exec sleep --eval-invalid-option"
+            - "exec ls --eval-invalid-option"
           resources:
             requests:
               cpu: "10m"

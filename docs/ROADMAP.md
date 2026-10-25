@@ -81,3 +81,8 @@ Status: **core path done** (`fix_image` only); grouping/rollback explicitly defe
   recovery time, and model cost. Account for Kubernetes' own recovery behavior.
 - Publish commands, environment, sample size, failure cases, and actual results.
 - Acceptance: another engineer can reproduce the report without private data.
+- Progress: `eval/runner` runs the cases against a live operator and probes
+  approvals end to end. First dev-split result (rules only, provisional until the
+  cases are human-reviewed): [eval/results/dev-2026-10-25.md](../eval/results/dev-2026-10-25.md).
+  Not yet run: the holdout split, the LLM arms, and a control arm without the
+  operator.

@@ -30,4 +30,4 @@ spec:
               memory: "16Mi"
             limits:
               cpu: "50m"
-              memory: "40Mi"
+              memory: "56Mi"

@@ -10,9 +10,9 @@ action: "increase_memory"
 executable: true
 refusalReason: ""
 params:
-  memoryLimit: "160Mi"
+  memoryLimit: "108Mi"
 keyEvidence:
   - "allocating 80 MiB (pages)"
 nativeRecovery: "never"
 reviewed: false
-notes: "The program allocates and touches 80 MiB, plus interpreter overhead; the container limit is 64Mi. The proposed 160Mi accommodates this bounded allocation. Observe terminated OOMKilled or CrashLoopBackOff with last termination OOMKilled. Logs provide the allocation marker; OOMKilled must also be confirmed in Pod status. No node-pressure assumption. increase_memory describes the evaluation target; the baseline executor does not implement it yet."
+notes: "The program allocates and touches 80 MiB, plus interpreter overhead; the container limit is 72Mi. Measured peak usage with an ample limit was 85.5 MiB (kind v1.32.2, cgroup v2). The proposed 108Mi is the review form's 1.5x pre-fill, within the 1.25-2x policy, and leaves about 20% headroom. Observe terminated OOMKilled or CrashLoopBackOff with last termination OOMKilled. Logs provide the allocation marker; OOMKilled must also be confirmed in Pod status. No node-pressure assumption."

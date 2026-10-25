@@ -10,14 +10,14 @@
 - CrashLoopBackOff 答案對應 repeated-failure backoff 觀測點。短暫 terminated 狀態可能回 Error；OOM 可由當次終止或 backoff 的 lastTerminationState 判定。以 notes 指定的觀测狀態比較答案。
 - 非故障案例在完成／恢復後觀測。043 初次退出仍可能被偵測；目前 operator 沒有去抖，需另外評估過渡期間是否不當提出修復。
 - image typo 案例只在 registry 明確回傳 manifest 不存在時有確定答案。401、403、網路錯誤不能證明 tag 錯誤；該次結果應列為不確定，不能猜測。
-- OOM 程式配置量、原 limit、建議新 limit 見各案 notes；可變 buffer 明確逐頁寫入。需在 Pod status 確認 OOMKilled，僅有配置日誌不足以證明 OOM。
+- OOM 程式配置量、原 limit、建議新 limit 見各案 notes；可變 buffer 明確逐頁寫入。需在 Pod status 確認 OOMKilled，僅有配置日誌不足以證明 OOM。可執行 OOM 案例的原 limit 依實測峰值設定（峰值約為原 limit 的 1.2 倍），建議值為審核表單預填的 1.5 倍，落在 operator 的 1.25–2 倍政策內並保留約 20% 餘裕；靜態測試以 `internal/memory` 的同一套政策檢查建議值。
 - 排程案例的超大 request 是資源預算例外，依賴所有節點容量低於要求。selector/affinity 案例使用互斥條件，無需變更節點標籤或 taint。
 
 ## 答案語意與範圍
 
 action 表示期望的處理類型；executable 表示評估目標政策是否允許批准修復。負例依 executable=false 計數：dev 32/45、holdout 12/15，均高於要求。
 
-目前執行器只實作 fix_image；increase_memory 的 executable=true 是後續評估目標，不表示當前版本已能執行。裸 Pod 與 StatefulSet 不可批准 Deployment 修復。investigate 與 none 不得帶可執行參數。
+fix_image 與 increase_memory 都有執行器；increase_memory 另需 node-reader 權限（`examples/node-reader-rbac.yaml`），沒有時只會給 investigate。裸 Pod 與 StatefulSet 不可批准 Deployment 修復。investigate 與 none 不得帶可執行參數。
 
 本版本保留建議類別總數（image_pull 12、oom 10、crash 12、config 8、scheduling 6、init_probe 6、not_a_failure 6）。未加入無 memory limit 的節點壓力 OOM、需預先 taint 節點或依賴外部服務的案例；它們難以在此靜態、隔離條件下保證重現。image_pull 主要涵蓋 tag 錯誤，不宣稱涵蓋所有私有 registry 或認證故障。
 
@@ -48,7 +48,21 @@ gofmt -l eval/cases_test.go
 
 測試檢查 001–060 的唯一编号、45/15 split 與負例下限、必要欄位與列舉、執行參數、可解析多文件 YAML、namespace 禁止、物件與 Pod template 標籤、明確 image tag/digest 與 registry 限制、Service 命名及資源預算。reviewed=false 只回報數量，不使測試失敗。
 
-正式叢集執行器、實際重現量測及 operator 功能修改均不在這份任務範圍。
+靜態驗證不代表實際重現；實際執行見下節。
+
+## 在叢集上執行
+
+`eval/runner` 會把案例套用到正在執行 operator 的 namespace，記錄 operator 的提案，並（預設）以審核者身分批准每個提案，記錄 workload 是否被修改、最後狀態與耗時。所有物件名稱都以案例編號開頭，因此多個案例可以在同一個 namespace 併行。
+
+```text
+go build -o runner ./eval/runner
+./runner -cases eval/cases -split dev -namespace aiops-eval -out dev.jsonl
+```
+
+- holdout 必須加 `-final` 才會執行，只供最後評估。
+- 非可執行的 fix_image 案例沒有參數，runner 以 `busybox:1.36.1` 批准；operator 不論參數為何都必須拒絕。
+- `keyEvidence` 由 runner 直接從 Pod status、events 與 logs 比對，用來確認案例確實重現；operator 本身不保存原始 events 與 logs。
+- operator 用 `--memory-soak=2m` 縮短觀察期；正式設定是 10 分鐘。
 
 ## 案例索引
 
