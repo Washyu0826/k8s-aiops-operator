@@ -35,7 +35,10 @@ model can reword the explanation, but never chooses the action.
 - Supports two controlled remediation actions end to end, `fix_image` and
   `increase_memory`. A human reviews the evidence in the web UI and supplies the
   exact image reference or memory limit to apply; the operator re-checks that the Deployment is the same object (UID) and
-  that a Pod of it still shows the diagnosed failure, patches only that container,
+  that a Pod of it still shows the diagnosed failure (currently, or as a
+  termination in the last 10 minutes that the container restarted from, so a
+  crash-looping container is not mistaken for a recovered one while it is
+  briefly running), patches only that container,
   then polls the Deployment's own rollout status (not just "the PATCH returned
   200") before marking the suggestion `Resolved`. A bare Pod with no Deployment
   owner, or a failure that already cleared, cause the operator to abstain rather

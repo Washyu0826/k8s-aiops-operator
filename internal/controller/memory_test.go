@@ -152,6 +152,32 @@ func TestExecuteIncreasesLimitAndScaledRequest(t *testing.T) {
 	}
 }
 
+// Found by the live eval: approval landed while the crash-looping container
+// was briefly running between OOM kills, and the change was skipped as
+// "no longer observed" and marked Resolved.
+func TestRunningBetweenOOMKillsStillCountsAsFailing(t *testing.T) {
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		killed    time.Duration
+		wantPhase string
+	}{
+		{"killed 20s ago", 20 * time.Second, v1.PhaseVerifying},
+		{"running for 11 minutes", 11 * time.Minute, v1.PhaseResolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := oomPod("web-abc-1", "pod-1", now.Add(-tc.killed))
+			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+			c := testClient(t, memoryDeployment("32Mi", "16Mi"), replicaSetFixture("default", "web-abc", "web", "deploy-1"),
+				pod, approvedMemorySuggestion())
+			got := reconcileFix(t, &RemediationReconciler{Client: c, Now: func() time.Time { return now }}, approvedMemorySuggestion())
+			if got.Status.Phase != tc.wantPhase {
+				t.Fatalf("phase=%s (%s), want %s", got.Status.Phase, got.Status.Message, tc.wantPhase)
+			}
+		})
+	}
+}
+
 func TestExecuteRefusesMemoryChangeThatNoLongerApplies(t *testing.T) {
 	quota := &corev1.ResourceQuota{
 		ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: "default"},

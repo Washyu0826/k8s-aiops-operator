@@ -27,6 +27,10 @@ const (
 	// handed to a human: further approvals are refused before any mutation.
 	failureBudget       = 2
 	failureBudgetWindow = 24 * time.Hour
+	// A container that restarted after a matching termination this recently
+	// has not shown it recovered; kubelet resets its crash backoff only after
+	// the same 10 minutes of uninterrupted running.
+	recentFailureWindow = 10 * time.Minute
 )
 
 // RemediationReconciler executes and verifies exactly one approved action per
@@ -104,7 +108,7 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 	if fix.Status.Phase != v1.PhaseExecuting {
 		// Re-verify on the workload, not the diagnosed Pod: replicas are replaced
 		// routinely, and any of them still failing means the fault persists.
-		failing, err := deploymentHasFailure(ctx, r.Client, deployment, fix.Spec.ContainerName, FailureFamily(fix.Spec.FailureReason))
+		failing, err := deploymentHasFailure(ctx, r.Client, deployment, fix.Spec.ContainerName, FailureFamily(fix.Spec.FailureReason), r.now())
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -482,8 +486,11 @@ func deploymentPods(ctx context.Context, c client.Reader, deployment *appsv1.Dep
 }
 
 // deploymentHasFailure reports whether any Pod of the Deployment, across all
-// of its ReplicaSets, currently shows a failure of the given family.
-func deploymentHasFailure(ctx context.Context, c client.Reader, deployment *appsv1.Deployment, container, family string) (bool, error) {
+// of its ReplicaSets, shows a failure of the given family: currently, or as a
+// termination within recentFailureWindow that the container restarted from.
+// A crash-looping container spends part of every cycle running, so looking
+// at the current state alone would sometimes call the failure cleared.
+func deploymentHasFailure(ctx context.Context, c client.Reader, deployment *appsv1.Deployment, container, family string, now time.Time) (bool, error) {
 	pods, err := deploymentPods(ctx, c, deployment)
 	if err != nil {
 		return false, err
@@ -491,6 +498,20 @@ func deploymentHasFailure(ctx context.Context, c client.Reader, deployment *apps
 	for i := range pods {
 		for _, failure := range DetectFailures(&pods[i]) {
 			if FailureFamily(failure.Reason) == family && (container == "" || failure.Container == container) {
+				return true, nil
+			}
+		}
+		statuses := append(append([]corev1.ContainerStatus{}, pods[i].Status.InitContainerStatuses...), pods[i].Status.ContainerStatuses...)
+		for _, status := range statuses {
+			last := status.LastTerminationState.Terminated
+			if last == nil || (container != "" && status.Name != container) || (last.ExitCode == 0 && last.Reason != "OOMKilled") {
+				continue
+			}
+			reason := last.Reason
+			if reason == "" {
+				reason = fmt.Sprintf("ExitCode%d", last.ExitCode)
+			}
+			if FailureFamily(reason) == family && now.Sub(last.FinishedAt.Time) < recentFailureWindow {
 				return true, nil
 			}
 		}
