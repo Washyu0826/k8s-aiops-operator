@@ -36,11 +36,18 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            # Optional: without this Secret the operator runs rule-based diagnosis only.
+            # Optional: without either Secret the operator runs rule-based diagnosis
+            # only. With both, LLM_PROVIDER (zhipu or qwen) must choose one.
             - name: ZHIPU_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: zhipu-api
+                  key: api-key
+                  optional: true
+            - name: DASHSCOPE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dashscope-api
                   key: api-key
                   optional: true
           ports:

@@ -75,12 +75,15 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool, memor
 		Nodes: mgr.GetAPIReader(),
 	}
 	// The model is optional: without a key the operator runs rules only.
-	if key := os.Getenv("ZHIPU_API_KEY"); key != "" {
-		model := os.Getenv("ZHIPU_MODEL")
-		if model == "" {
-			model = "glm-4.5"
-		}
-		pod.Refiner = &ai.Refiner{APIKey: key, Model: model, HTTP: &http.Client{Timeout: 15 * time.Second}}
+	diagnosis := "rules"
+	refiner, err := ai.RefinerFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if refiner != nil {
+		refiner.HTTP = &http.Client{Timeout: 15 * time.Second}
+		pod.Refiner = refiner
+		diagnosis = "rules+" + refiner.Provider.Name + "/" + refiner.Model
 	}
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("pod-detection").
@@ -116,6 +119,6 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool, memor
 	if err := mgr.Add(&web.Server{Address: httpAddress, Client: mgr.GetAPIReader(), Writer: mgr.GetClient(), Namespace: namespace}); err != nil {
 		return err
 	}
-	ctrl.Log.Info("starting advisory operator", "namespace", namespace, "diagnosis", "rules", "httpAddress", httpAddress)
+	ctrl.Log.Info("starting advisory operator", "namespace", namespace, "diagnosis", diagnosis, "httpAddress", httpAddress)
 	return mgr.Start(ctrl.SetupSignalHandler())
 }

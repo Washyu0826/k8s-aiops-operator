@@ -3,26 +3,38 @@ package ai
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 )
 
-const zhipuEndpoint = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
-
 // Refiner asks a model to rewrite the explanation fields of a rule-based Advice.
 // It never sends container logs and never changes Action; any failure returns an
-// error so the caller keeps the rule-based advice.
+// error so the caller keeps the rule-based advice. Errors never contain request
+// or response text, so callers may log them.
 type Refiner struct {
-	APIKey string
-	Model  string
-	HTTP   *http.Client
-	// Endpoint is overridable for tests; production uses zhipuEndpoint.
+	Provider Provider
+	APIKey   string
+	Model    string
+	HTTP     *http.Client
+	// Endpoint overrides Provider.Endpoint when set.
 	Endpoint string
+	// Thinking turns on the model's reasoning phase, which is slower and spends
+	// extra tokens. Off by default because the caller waits at most 15 s.
+	Thinking bool
 }
+
+// Reasoning may count toward max_tokens (neither vendor documents it), so the
+// cap is raised when thinking is on to leave room for the JSON answer.
+const (
+	maxAnswerTokens   = 600
+	maxThinkingTokens = 4096
+)
 
 type refinement struct {
 	Problem    string   `json:"problem"`
@@ -42,18 +54,26 @@ func (z *Refiner) Refine(ctx context.Context, input Input, base Advice) (Advice,
 	}
 	endpoint := z.Endpoint
 	if endpoint == "" {
-		endpoint = zhipuEndpoint
+		endpoint = z.Provider.Endpoint
 	}
 	userPrompt := fmt.Sprintf("Observed reason: %s\nEvent lines:\n%s", input.Reason, input.Events)
-	body, err := json.Marshal(map[string]any{
+	request := map[string]any{
 		"model": z.Model,
 		"messages": []map[string]string{
 			{"role": "system", "content": refineSystemPrompt},
 			{"role": "user", "content": userPrompt},
 		},
 		"temperature": 0.1,
-		"max_tokens":  600,
-	})
+		"max_tokens":  maxAnswerTokens,
+	}
+	if z.Thinking {
+		request["max_tokens"] = maxThinkingTokens
+	}
+	if z.Provider.thinking != nil {
+		field, value := z.Provider.thinking(z.Thinking)
+		request[field] = value
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return base, err
 	}
@@ -69,7 +89,7 @@ func (z *Refiner) Refine(ctx context.Context, input Input, base Advice) (Advice,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return base, errors.New("model request failed")
+		return base, transportError(err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -107,16 +127,34 @@ func (z *Refiner) Refine(ctx context.Context, input Input, base Advice) (Advice,
 	return refined, nil
 }
 
+// transportError names the common causes without passing the original text on:
+// net/http quotes a malformed response in its error.
+func transportError(err error) error {
+	var netErr net.Error
+	var certErr *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &certErr):
+		return errors.New("model request failed: TLS certificate not trusted")
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return errors.New("model request failed: timeout")
+	}
+	return errors.New("model request failed")
+}
+
 func extractContent(raw []byte) (string, error) {
 	var payload struct {
 		Choices []struct {
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.Choices) == 0 {
 		return "", errors.New("model response has no choices")
+	}
+	if payload.Choices[0].FinishReason == "length" {
+		return "", errors.New("model output was cut off at the token limit")
 	}
 	return payload.Choices[0].Message.Content, nil
 }

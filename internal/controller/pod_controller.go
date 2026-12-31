@@ -35,6 +35,7 @@ type EvidenceCollector interface {
 	Collect(context.Context, *corev1.Pod, string) Evidence
 }
 
+// Refiner errors are logged, so they must not contain request or response text.
 type Refiner interface {
 	Refine(context.Context, ai.Input, ai.Advice) (ai.Advice, error)
 }
@@ -140,10 +141,14 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 		refined, err := r.Refiner.Refine(refineCtx, input, advice)
 		cancel()
 		// The model may only reword the explanation; a changed action is discarded.
-		if err == nil && refined.Action == advice.Action {
+		switch {
+		case err != nil:
+			ctrl.LoggerFrom(ctx).Info("model explanation unavailable, keeping rules", "cause", err.Error())
+		case refined.Action != advice.Action:
+			ctrl.LoggerFrom(ctx).Info("model changed the action, keeping rules")
+		default:
 			advice, source = refined, "llm"
 		}
-		// Fall back silently: the error text can echo model output, so it is not logged.
 	}
 	sequence++
 	labels := map[string]string{

@@ -4,7 +4,7 @@ A Go-based Kubernetes operator that observes Pod failures, records reviewable
 `FixSuggestion` resources, and — only after a human approves a specific,
 verified parameter (e.g. an image reference) — executes exactly one bounded,
 verified remediation action. Diagnosis is **rule-based**; an optional Zhipu GLM
-model can reword the explanation, but never chooses the action.
+or Alibaba Cloud Qwen model can reword the explanation, but never chooses the action.
 
 ## What works
 
@@ -244,17 +244,33 @@ needs the node and limit preconditions above and a human-chosen value.
 
 ### Optional model explanation
 
-If the `zhipu-api` Secret exists (key `api-key`), the operator sends the observed
-failure reason and Pod event lines — never container logs — to Zhipu GLM
-(`ZHIPU_MODEL`, default `glm-4.5`) and asks for a JSON explanation that quotes the
-events it relies on. The result is used only if at least one quote (12+
-characters, whitespace-normalized) appears in the observed events and the action
-is unchanged; otherwise, and on any timeout (15 s) or error, the rule-based advice
-is kept. `spec.source` records `rules` or `llm`.
+With an API key, the operator sends the observed failure reason and Pod event
+lines — never container logs — to a model and asks for a JSON explanation that
+quotes the events it relies on. Event lines are not redacted. The result is used
+only if at least one quote (12+ characters, whitespace-normalized) appears in the
+observed events and the action is unchanged; otherwise, and on any timeout (15 s)
+or error, the rule-based advice is kept and the cause is logged. `spec.source`
+records `rules` or `llm`.
+
+| Provider | Secret (key `api-key`) | Default model |
+|---|---|---|
+| `zhipu` | `zhipu-api` | `glm-4.5` |
+| `qwen` | `dashscope-api` | `qwen3.8-flash` |
 
 ```sh
-kubectl create secret generic zhipu-api --from-literal=api-key=<key>
+kubectl create secret generic dashscope-api --from-literal=api-key=<key>
+kubectl set env deployment/ai-operator LLM_PROVIDER=qwen
 ```
+
+| Variable | Meaning |
+|---|---|
+| `LLM_PROVIDER` | `zhipu` or `qwen`; required only when both Secrets exist |
+| `LLM_MODEL` | Model id, if not the default |
+| `LLM_ENDPOINT` | Full `https` chat completions URL. Model Studio keys are bound to a region; the default is Beijing |
+| `LLM_THINKING` | `off` (default) or `on`. GLM-5.3 and later reject `off` |
+
+A contradictory setting, such as a provider without its key, stops the operator
+at startup instead of silently running rules only.
 
 Next: running the fault benchmark in `eval/` to compare rule-only vs. LLM-assisted diagnosis. See
 [the development roadmap](docs/ROADMAP.md) for acceptance criteria.
