@@ -101,8 +101,9 @@ func TestRollbackIsCountedWithItsDuration(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	deployment := deploymentFixture("default", "web", 1, "registry.example/new:v2")
 	deployment.Generation = 2
+	deployment.Status.ObservedGeneration = 2
 	deployment.Status.Conditions = []appsv1.DeploymentCondition{{
-		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+		Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded", LastUpdateTime: metav1.NewTime(now),
 	}}
 	approved, executed := metav1.NewTime(now.Add(-90*time.Second)), metav1.NewTime(now.Add(-80*time.Second))
 	fix := &v1.FixSuggestion{
@@ -117,6 +118,7 @@ func TestRollbackIsCountedWithItsDuration(t *testing.T) {
 	}
 	labels := map[string]string{"action": "fix_image", "outcome": "rolled_back"}
 	before, _ := metric(t, "ai_operator_remediations_total", labels)
+	seen, total := metric(t, "ai_operator_remediation_duration_seconds", labels)
 	r := &RemediationReconciler{Client: testClient(t, deployment, fix), Now: func() time.Time { return now }}
 	for range 2 {
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
@@ -126,8 +128,8 @@ func TestRollbackIsCountedWithItsDuration(t *testing.T) {
 	if got, _ := metric(t, "ai_operator_remediations_total", labels); got-before != 1 {
 		t.Errorf("expected one rollback, counted %v", got-before)
 	}
-	if n, sum := metric(t, "ai_operator_remediation_duration_seconds", labels); n != 1 || sum != 90 {
-		t.Errorf("expected 90s since the approval, got %v observations totalling %vs", n, sum)
+	if n, sum := metric(t, "ai_operator_remediation_duration_seconds", labels); n-seen != 1 || sum-total != 90 {
+		t.Errorf("expected 90s since the approval, got %v observations totalling %vs", n-seen, sum-total)
 	}
 }
 

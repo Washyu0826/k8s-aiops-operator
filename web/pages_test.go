@@ -128,6 +128,19 @@ func TestEveryStateRenders(t *testing.T) {
 	}
 }
 
+// The operator stopped after choosing a target and could not tell later whether
+// the change was made. "Refused, no change made" would be a guess.
+func TestUncertainChangeIsNotReportedAsRefused(t *testing.T) {
+	for _, phase := range []string{v1.PhaseFailed, v1.PhaseObsolete} {
+		fix := sample("web", "fix_image", phase, time.Hour)
+		fix.Status.Target = &v1.RemediationTarget{Name: "web"}
+		body := get(t, &Server{Client: writerClient(t, fix), Namespace: "default"}, "/incidents/web").Body.String()
+		if !strings.Contains(body, "May have been made") || strings.Contains(body, "no change made") || strings.Contains(body, "Not made") {
+			t.Errorf("%s: the page claims to know whether the change was made", phase)
+		}
+	}
+}
+
 // Approving these can only end in a refusal, so the page must not offer it.
 func TestNoApprovalWithoutAPossibleChange(t *testing.T) {
 	stateful := sample("db", "fix_image", v1.PhaseProposed, 0)

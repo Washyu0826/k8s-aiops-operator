@@ -114,12 +114,18 @@ func TestExecuteResumingFromExecutingDoesNotDoublePatch(t *testing.T) {
 	ctx := context.Background()
 	// Simulate a crash that happened AFTER the Deployment image was already
 	// patched but BEFORE the FixSuggestion status moved to Verifying.
-	deployment := deploymentFixture("default", "web", 3, "registry.example/good:v1")
+	deployment := deploymentFixture("default", "web", 2, "registry.example/good:v1")
 	rs := replicaSetFixture("default", "web-rs", "web", "deploy-1")
 	pod := podOwnedBy("default", "web-pod", "pod-1", "web-rs", "ErrImagePull")
 	fix := approvedSuggestion("pod-1")
+	fix.UID = "fix-uid"
+	patched := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	if err := (change{Suggestion: fix.Name, UID: fix.UID, Step: stepApplied, At: metav1.NewTime(patched)}).mark(deployment); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Generation = 4 // and somebody scaled it afterwards
 	fix.Status.Phase = v1.PhaseExecuting
-	fix.Status.Target = &v1.RemediationTarget{Kind: "Deployment", Name: "web", Namespace: "default", UID: "deploy-1", Container: "app", PreviousImage: "registry.invalid/bad:missing"}
+	fix.Status.Target = &v1.RemediationTarget{Kind: "Deployment", Name: "web", Namespace: "default", UID: "deploy-1", Generation: 2, Container: "app", PreviousImage: "registry.invalid/bad:missing"}
 	c := testClient(t, deployment, rs, pod, fix)
 	r := &RemediationReconciler{Client: c}
 
@@ -136,6 +142,79 @@ func TestExecuteResumingFromExecutingDoesNotDoublePatch(t *testing.T) {
 	}
 	if got.Status.Target.PreviousImage != "registry.invalid/bad:missing" {
 		t.Fatalf("resume overwrote the rollback point: %q", got.Status.Target.PreviousImage)
+	}
+	// Neither may be taken from the moment of the restart: Pods created since the
+	// patch are its result, and the later scaling must still prevent a rollback.
+	if !got.Status.ExecutedAt.Time.Equal(patched) || got.Status.Target.Generation != 3 {
+		t.Fatalf("got a change at %s, generation %d; want the marked one", got.Status.ExecutedAt, got.Status.Target.Generation)
+	}
+}
+
+// Resuming without a mark: one newer generation can only be somebody else's
+// change, two may also be ours and its removal. The record must not claim more.
+func TestResumeSaysWhatItCanKnowAboutAChangeWithoutAMark(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		generation int64
+		message    string
+		target     bool
+	}{
+		{"one change since", 4, "nothing was changed", false},
+		{"two changes since", 5, "may have been applied", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deployment := deploymentFixture("default", "web", tc.generation, "registry.invalid/bad:missing")
+			fix := approvedSuggestion("pod-1")
+			fix.Status.Phase = v1.PhaseExecuting
+			fix.Status.Target = &v1.RemediationTarget{Kind: "Deployment", Name: "web", Namespace: "default", UID: "deploy-1",
+				Generation: 3, Container: "app", PreviousImage: "registry.invalid/bad:missing"}
+			c := testClient(t, deployment, fix)
+			got := reconcileFix(t, &RemediationReconciler{Client: c}, fix)
+			if got.Status.Phase != v1.PhaseFailed || !strings.Contains(got.Status.Message, tc.message) || (got.Status.Target != nil) != tc.target {
+				t.Fatalf("got %s: %s (target %v)", got.Status.Phase, got.Status.Message, got.Status.Target)
+			}
+			live := &appsv1.Deployment{}
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(deployment), live); err != nil {
+				t.Fatal(err)
+			}
+			if live.Spec.Template.Spec.Containers[0].Image != "registry.invalid/bad:missing" {
+				t.Fatal("the change was applied on top of somebody else's")
+			}
+		})
+	}
+}
+
+func TestExecuteRefusesTheValueThatIsAlreadyFailing(t *testing.T) {
+	deployment := deploymentFixture("default", "web", 3, "registry.invalid/bad:missing")
+	fix := approvedSuggestion("pod-1")
+	fix.Status.Approval.Image = "registry.invalid/bad:missing"
+	c := testClient(t, deployment, replicaSetFixture("default", "web-rs", "web", "deploy-1"),
+		podOwnedBy("default", "web-pod", "pod-1", "web-rs", "ErrImagePull"), fix)
+	got := reconcileFix(t, &RemediationReconciler{Client: c}, fix)
+	if got.Status.Phase != v1.PhaseFailed || got.Status.Applied || !strings.Contains(got.Status.Message, "already failing") {
+		t.Fatalf("got %s: %s", got.Status.Phase, got.Status.Message)
+	}
+}
+
+func TestOnlyTheSuggestionsOwnMarkCounts(t *testing.T) {
+	fix := approvedSuggestion("pod-1")
+	fix.UID = "uid-1"
+	for _, tc := range []struct {
+		name string
+		mark string
+		want bool
+	}{
+		{"its own", `{"suggestion":"fix-1","uid":"uid-1","step":"applied","generation":4}`, true},
+		{"another suggestion", `{"suggestion":"fix-2","uid":"uid-2","step":"applied","generation":4}`, false},
+		{"an earlier object with the same name", `{"suggestion":"fix-1","uid":"uid-0","step":"applied","generation":4}`, false},
+		{"not a mark", "applied by hand", false},
+		{"none", "", false},
+	} {
+		deployment := deploymentFixture("default", "web", 4, "registry.example/good:v1")
+		deployment.Annotations = map[string]string{ChangeAnnotation: tc.mark}
+		if got := changeBy(fix, deployment); (got != nil) != tc.want {
+			t.Errorf("%s: got %+v", tc.name, got)
+		}
 	}
 }
 
@@ -270,6 +349,8 @@ func verifyingSuggestion(generation int64, deadline time.Time) *v1.FixSuggestion
 		Spec:       v1.FixSuggestionSpec{Action: "fix_image"},
 		Status: v1.FixSuggestionStatus{
 			Phase:          v1.PhaseVerifying,
+			Applied:        true,
+			Approval:       &v1.ApprovalInfo{Image: "registry.example/good:v1", By: "tester"},
 			VerifyDeadline: &dl,
 			Target: &v1.RemediationTarget{
 				Kind: "Deployment", Name: "web", Namespace: "default", Generation: generation,
@@ -341,7 +422,7 @@ func TestVerificationFailureRollsBackUnchangedDeployment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			deployment := deploymentFixture("default", "web", 5, "registry.example/wrong:v2")
+			deployment := deploymentFixture("default", "web", 5, "registry.example/good:v1")
 			deployment.Status = tc.status
 			fix := verifyingSuggestion(5, time.Now().Add(tc.deadline))
 			objects := []client.Object{deployment, fix}
@@ -372,29 +453,57 @@ func TestVerificationFailureRollsBackUnchangedDeployment(t *testing.T) {
 	}
 }
 
+// A slow reviewer approves when the broken rollout has already missed its
+// deadline. That must not count against the change they approve.
+func TestOnlyADeadlineMissedByThisRolloutCounts(t *testing.T) {
+	applied := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		missed   time.Time
+		observed int64
+		want     bool
+	}{
+		{"missed before the change", applied.Add(-5 * time.Minute), 4, false},
+		{"still shown after the controller saw the change", applied.Add(-5 * time.Minute), 5, false},
+		{"missed by the old rollout while the change was on its way", applied.Add(time.Second), 4, false},
+		{"missed by the change", applied.Add(10 * time.Minute), 5, true},
+	} {
+		at := metav1.NewTime(applied)
+		fix := verifyingSuggestion(5, applied.Add(time.Hour))
+		fix.Status.ExecutedAt = &at
+		deployment := deploymentFixture("default", "web", 5, "registry.example/good:v1")
+		deployment.Status.ObservedGeneration = tc.observed
+		cond := appsv1.DeploymentCondition{LastUpdateTime: metav1.NewTime(tc.missed)}
+		if got := aboutThisRollout(fix, deployment, cond); got != tc.want {
+			t.Errorf("%s: got %t", tc.name, got)
+		}
+	}
+}
+
 func TestVerificationFailureDoesNotRollBackAfterAnotherChange(t *testing.T) {
 	ctx := context.Background()
 	// Someone edited the Deployment after our patch at generation 5.
-	deployment := deploymentFixture("default", "web", 6, "registry.example/someone-else:v3")
-	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 6, UpdatedReplicas: 1, Replicas: 1}
-	fix := verifyingSuggestion(5, time.Now().Add(-time.Minute))
-	c := testClient(t, deployment, fix)
-	if _, err := (&RemediationReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
-		t.Fatal(err)
-	}
-	got := &v1.FixSuggestion{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(fix), got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.Phase != v1.PhaseFailed || !strings.Contains(got.Status.Message, "not rolled back") {
-		t.Fatalf("expected Failed without rollback, got %s: %s", got.Status.Phase, got.Status.Message)
-	}
-	unchanged := &appsv1.Deployment{}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(deployment), unchanged); err != nil {
-		t.Fatal(err)
-	}
-	if image := unchanged.Spec.Template.Spec.Containers[0].Image; image != "registry.example/someone-else:v3" {
-		t.Fatalf("another actor's change was overwritten: %s", image)
+	for _, tc := range []struct{ name, image, phase, message string }{
+		{"another field", "registry.example/good:v1", v1.PhaseFailed, "left as it is"},
+		{"the approved image itself", "registry.example/someone-else:v3", v1.PhaseObsolete, "someone else replaced"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deployment := deploymentFixture("default", "web", 6, tc.image)
+			deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 6, UpdatedReplicas: 1, Replicas: 1}
+			fix := verifyingSuggestion(5, time.Now().Add(-time.Minute))
+			c := testClient(t, deployment, fix)
+			got := reconcileFix(t, &RemediationReconciler{Client: c}, fix)
+			if got.Status.Phase != tc.phase || !strings.Contains(got.Status.Message, tc.message) {
+				t.Fatalf("got %s: %s, want %s mentioning %q", got.Status.Phase, got.Status.Message, tc.phase, tc.message)
+			}
+			unchanged := &appsv1.Deployment{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(deployment), unchanged); err != nil {
+				t.Fatal(err)
+			}
+			if image := unchanged.Spec.Template.Spec.Containers[0].Image; image != tc.image {
+				t.Fatalf("another actor's change was overwritten: %s", image)
+			}
+		})
 	}
 }
 

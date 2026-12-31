@@ -28,22 +28,25 @@ func ago(d time.Duration) *metav1.Time {
 
 func TestRemediationOutcomeSaysWhetherTheWorkloadWasTouched(t *testing.T) {
 	for _, tc := range []struct {
-		phase, previous string
-		applied         bool
+		phase           string
+		target, applied bool
 		want            string
 	}{
-		{v1.PhaseResolved, v1.PhaseVerifying, true, "resolved"},
-		{v1.PhaseResolved, v1.PhaseApproved, false, "not_needed"},
-		{v1.PhaseRolledBack, v1.PhaseVerifying, true, "rolled_back"},
-		{v1.PhaseFailed, v1.PhaseVerifying, true, "failed"},
-		{v1.PhaseFailed, v1.PhaseApproved, false, "refused"},
-		// The patch may have landed just before a restart.
-		{v1.PhaseFailed, v1.PhaseExecuting, false, "failed"},
-		{v1.PhaseObsolete, v1.PhaseVerifying, true, "obsolete"},
+		{v1.PhaseResolved, true, true, "resolved"},
+		{v1.PhaseResolved, false, false, "not_needed"},
+		{v1.PhaseRolledBack, true, true, "rolled_back"},
+		{v1.PhaseFailed, true, true, "failed"},
+		{v1.PhaseFailed, false, false, "refused"},
+		// The change may have landed, and nothing is left that would say so.
+		{v1.PhaseFailed, true, false, "failed"},
+		{v1.PhaseObsolete, true, true, "obsolete"},
 	} {
 		fix := &v1.FixSuggestion{Status: v1.FixSuggestionStatus{Phase: tc.phase, Applied: tc.applied}}
-		if got := remediationOutcome(fix, tc.previous); got != tc.want {
-			t.Errorf("%s from %s, applied=%t: got %s, want %s", tc.phase, tc.previous, tc.applied, got, tc.want)
+		if tc.target {
+			fix.Status.Target = &v1.RemediationTarget{Name: "web"}
+		}
+		if got := remediationOutcome(fix); got != tc.want {
+			t.Errorf("%s, target=%t, applied=%t: got %s, want %s", tc.phase, tc.target, tc.applied, got, tc.want)
 		}
 	}
 }

@@ -33,6 +33,9 @@ const (
 	// has not shown it recovered; kubelet resets its crash backoff only after
 	// the same 10 minutes of uninterrupted running.
 	recentFailureWindow = 10 * time.Minute
+	// How soon to look again when the cache has not caught up with the change
+	// being verified.
+	cacheLag = time.Second
 )
 
 // RemediationReconciler executes and verifies exactly one approved action per
@@ -77,10 +80,11 @@ func (r *RemediationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 }
 
-// execute is safe to re-enter at any point. The values being replaced are
-// recorded in status.target before the Deployment is touched, and the patch
-// is only sent while the live values still differ from the approved ones, so
-// resuming after a crash neither double-patches nor loses the rollback point.
+// execute is safe to re-enter at any point. The values being replaced and the
+// generation they were read at are recorded in status.target before the
+// Deployment is touched, and the change carries a mark (see ChangeAnnotation).
+// After a restart those two say which of three things happened: the change is
+// there, nobody has touched the Deployment yet, or somebody else has.
 func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggestion) (ctrl.Result, error) {
 	if msg := checkApproval(fix); msg != "" {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, msg)
@@ -91,23 +95,53 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 	if fix.Spec.Workload.Kind != "Deployment" {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the Pod is not managed by a Deployment; automated remediation is not supported for this workload kind")
 	}
+	resuming := fix.Status.Phase == v1.PhaseExecuting
+	if resuming && fix.Status.Target == nil {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "execution resumed without a recorded target; handle manually")
+	}
 
 	deployment := &appsv1.Deployment{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: fix.Namespace, Name: fix.Spec.Workload.Name}, deployment); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseObsolete, "the Deployment no longer exists; no action was taken")
-		}
+	err := r.Get(ctx, client.ObjectKey{Namespace: fix.Namespace, Name: fix.Spec.Workload.Name}, deployment)
+	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
-	if string(deployment.UID) != fix.Spec.Workload.UID {
-		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseObsolete, "the Deployment was replaced by a new object with the same name; no action was taken")
+	if gone := apierrors.IsNotFound(err); gone || string(deployment.UID) != fix.Spec.Workload.UID {
+		msg := "the Deployment was replaced by a new object with the same name"
+		if gone {
+			msg = "the Deployment no longer exists"
+		}
+		if resuming {
+			msg += "; the approved change may have been applied before that"
+		} else {
+			msg += "; no action was taken"
+		}
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseObsolete, msg)
+	}
+
+	if resuming {
+		if made := changeBy(fix, deployment); made != nil {
+			return r.recordApplied(ctx, fix, made.Generation, made.At)
+		}
+		// An older generation is a cache that lags; the write below then conflicts.
+		switch before := fix.Status.Target.Generation; {
+		case deployment.Generation == before+1:
+			// Exactly one change since, and it has no mark: it was not ours.
+			base := fix.DeepCopy()
+			fix.Status.Target = nil
+			return ctrl.Result{}, r.finish(ctx, base, fix, v1.PhaseFailed,
+				"someone else changed the Deployment before the approved change could be applied; nothing was changed")
+		case deployment.Generation > before:
+			return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, fmt.Sprintf(
+				"someone else changed the Deployment while the approved change was being applied (generation %d, now %d); it may have been applied and replaced, check the workload",
+				before, deployment.Generation))
+		}
 	}
 	index := containerIndex(deployment, fix.Spec.ContainerName)
 	if index == -1 {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the target container is no longer present in the workload template")
 	}
 
-	if fix.Status.Phase != v1.PhaseExecuting {
+	if !resuming {
 		// Re-verify on the workload, not the diagnosed Pod: replicas are replaced
 		// routinely, and any of them still failing means the fault persists.
 		failing, err := deploymentHasFailure(ctx, r.Client, deployment, fix.Spec.ContainerName, FailureFamily(fix.Spec.FailureReason), r.now())
@@ -127,7 +161,7 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 		}
 		target := &v1.RemediationTarget{
 			Kind: "Deployment", Name: deployment.Name, Namespace: deployment.Namespace,
-			UID: string(deployment.UID), Container: fix.Spec.ContainerName,
+			UID: string(deployment.UID), Generation: deployment.Generation, Container: fix.Spec.ContainerName,
 		}
 		container := deployment.Spec.Template.Spec.Containers[index]
 		switch fix.Spec.Action {
@@ -150,6 +184,17 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 			}
 			target.PreviousMemory = &live
 		}
+		current, err := onDiagnosedRevision(ctx, r.Client, deployment, fix.Spec.Workload.Revision)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !current {
+			return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed,
+				"the Deployment has a new revision since the failure was diagnosed, so the approval no longer applies; nothing was changed")
+		}
+		if hasApproved(container, fix) {
+			return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "the approved value is the one that is already failing; nothing was changed")
+		}
 		base := fix.DeepCopy()
 		fix.Status.Phase = v1.PhaseExecuting
 		fix.Status.Message = "applying the approved " + fix.Spec.Action + " change"
@@ -158,37 +203,35 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 			return ctrl.Result{}, err
 		}
 	}
-	if fix.Status.Target == nil {
-		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, "execution resumed without a recorded target; handle manually")
-	}
 
 	updated := deployment.DeepCopy()
-	container := &updated.Spec.Template.Spec.Containers[index]
-	changed, msg := applyApproved(container, fix)
-	if msg != "" {
-		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, msg)
-	}
-	if changed {
-		if err := r.Update(ctx, updated); err != nil {
-			if apierrors.IsConflict(err) {
-				// Someone else changed the Deployment concurrently; re-read and retry.
-				return ctrl.Result{Requeue: true}, nil
-			}
-			return ctrl.Result{}, err
-		}
-		deployment = updated
-	}
-
-	base := fix.DeepCopy()
+	applyApproved(&updated.Spec.Template.Spec.Containers[index], fix)
 	now := metav1.NewTime(r.now())
+	if err := (change{Suggestion: fix.Name, UID: fix.UID, Step: stepApplied, At: now}).mark(updated); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.Update(ctx, updated); err != nil {
+		if apierrors.IsConflict(err) {
+			// Usually only the Deployment's status moved. Read it again and decide.
+			return ctrl.Result{Requeue: true}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	return r.recordApplied(ctx, fix, updated.Generation, now)
+}
+
+// recordApplied notes on the suggestion that its change is on the Deployment.
+// The time is that of the change: Pods created since then are its result.
+func (r *RemediationReconciler) recordApplied(ctx context.Context, fix *v1.FixSuggestion, generation int64, at metav1.Time) (ctrl.Result, error) {
+	base := fix.DeepCopy()
 	deadline := metav1.NewTime(r.now().Add(VerifyTimeout))
 	fix.Status.Phase = v1.PhaseVerifying
 	fix.Status.Applied = true
-	fix.Status.AppliedAt = &now
-	fix.Status.ExecutedAt = &now
+	fix.Status.AppliedAt = &at
+	fix.Status.ExecutedAt = &at
 	fix.Status.VerifyDeadline = &deadline
-	fix.Status.Message = fmt.Sprintf("%s applied to Deployment %s/%s; waiting for the rollout to become ready", fix.Spec.Action, deployment.Namespace, deployment.Name)
-	fix.Status.Target.Generation = deployment.Generation
+	fix.Status.Message = fmt.Sprintf("%s applied to Deployment %s/%s; waiting for the rollout to become ready", fix.Spec.Action, fix.Status.Target.Namespace, fix.Status.Target.Name)
+	fix.Status.Target.Generation = generation
 	if err := r.Status().Patch(ctx, fix, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -211,6 +254,20 @@ func (r *RemediationReconciler) verify(ctx context.Context, fix *v1.FixSuggestio
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if target := fix.Status.Target; target.UID != "" && string(deployment.UID) != target.UID {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseObsolete, "the target Deployment was replaced by a new object with the same name")
+	}
+	if made := changeBy(fix, deployment); made != nil && made.Step == stepRolledBack {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseRolledBack, made.Reason)
+	}
+	if deployment.Generation < fix.Status.Target.Generation {
+		return ctrl.Result{RequeueAfter: cacheLag}, nil
+	}
+	index := containerIndex(deployment, fix.Status.Target.Container)
+	if index == -1 || !hasApproved(deployment.Spec.Template.Spec.Containers[index], fix) {
+		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseObsolete,
+			"someone else replaced the approved value before the rollout was verified; it was left as it is, and the approved change has no result")
+	}
 
 	followUps := &v1.FixSuggestionList{}
 	if err := r.List(ctx, followUps, client.InNamespace(fix.Namespace), client.MatchingLabels{CausedByLabel: fix.Name}); err != nil {
@@ -221,7 +278,8 @@ func (r *RemediationReconciler) verify(ctx context.Context, fix *v1.FixSuggestio
 			fmt.Sprintf("the approved change was followed by a new failure on the workload (%s)", followUps.Items[0].Name))
 	}
 	for _, cond := range deployment.Status.Conditions {
-		if cond.Type == appsv1.DeploymentProgressing && cond.Status == corev1.ConditionFalse && cond.Reason == "ProgressDeadlineExceeded" {
+		if cond.Type == appsv1.DeploymentProgressing && cond.Status == corev1.ConditionFalse && cond.Reason == "ProgressDeadlineExceeded" &&
+			aboutThisRollout(fix, deployment, cond) {
 			return r.failVerification(ctx, fix, deployment, "the rollout exceeded the Deployment's own progress deadline")
 		}
 	}
@@ -230,7 +288,8 @@ func (r *RemediationReconciler) verify(ctx context.Context, fix *v1.FixSuggestio
 	if deployment.Spec.Replicas != nil {
 		desired = *deployment.Spec.Replicas
 	}
-	ready := deployment.Status.ObservedGeneration >= fix.Status.Target.Generation &&
+	// Zero replicas are always "ready", which proves nothing about the change.
+	ready := desired > 0 && deployment.Status.ObservedGeneration >= fix.Status.Target.Generation &&
 		deployment.Status.UpdatedReplicas >= desired &&
 		deployment.Status.ReadyReplicas >= desired &&
 		deployment.Status.Replicas == deployment.Status.UpdatedReplicas
@@ -275,14 +334,25 @@ func (r *RemediationReconciler) verify(ctx context.Context, fix *v1.FixSuggestio
 	return ctrl.Result{RequeueAfter: verifyPollInterval}, nil
 }
 
+// aboutThisRollout tells a deadline missed by our change from one missed before
+// it. A broken rollout exceeds its deadline after ten minutes, which is often
+// before anyone approves a fix, and the condition stays on the Deployment until
+// the next rollout makes progress.
+func aboutThisRollout(fix *v1.FixSuggestion, deployment *appsv1.Deployment, cond appsv1.DeploymentCondition) bool {
+	return deployment.Status.ObservedGeneration >= fix.Status.Target.Generation &&
+		(fix.Status.ExecutedAt == nil || cond.LastUpdateTime.After(fix.Status.ExecutedAt.Time))
+}
+
 // failVerification rolls back only when the Deployment's generation is still
 // the one our patch produced, i.e. nobody else changed it since. Otherwise the
-// later change might depend on the current values, so a human decides.
+// later change might depend on the current values, so a human decides. The
+// outcome is part of the mark, so a restart right after the rollback still
+// records it as one.
 func (r *RemediationReconciler) failVerification(ctx context.Context, fix *v1.FixSuggestion, deployment *appsv1.Deployment, reason string) (ctrl.Result, error) {
 	target := fix.Status.Target
 	if deployment.Generation != target.Generation {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, fmt.Sprintf(
-			"%s; not rolled back because the Deployment changed after the approved patch (generation %d, now %d); hand it to a human",
+			"%s; left as it is because someone else changed the Deployment after the approved change (generation %d, now %d); hand it to a human",
 			reason, target.Generation, deployment.Generation))
 	}
 	index := containerIndex(deployment, target.Container)
@@ -303,6 +373,10 @@ func (r *RemediationReconciler) failVerification(ctx context.Context, fix *v1.Fi
 	if restored == "" {
 		return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseFailed, reason+"; nothing was recorded to roll back to")
 	}
+	outcome := fmt.Sprintf("%s; rolled back to the previous %s", reason, restored)
+	if err := (change{Suggestion: fix.Name, UID: fix.UID, Step: stepRolledBack, At: metav1.NewTime(r.now()), Reason: outcome}).mark(updated); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.Update(ctx, updated); err != nil {
 		if apierrors.IsConflict(err) {
 			// A concurrent writer won; re-evaluate against its generation.
@@ -310,11 +384,15 @@ func (r *RemediationReconciler) failVerification(ctx context.Context, fix *v1.Fi
 		}
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseRolledBack, fmt.Sprintf("%s; rolled back to the previous %s", reason, restored))
+	return ctrl.Result{}, r.terminal(ctx, fix, v1.PhaseRolledBack, outcome)
 }
 
 func (r *RemediationReconciler) terminal(ctx context.Context, fix *v1.FixSuggestion, phase, message string) error {
-	base := fix.DeepCopy()
+	return r.finish(ctx, fix.DeepCopy(), fix, phase, message)
+}
+
+// finish is terminal for a fix that already differs from base, its stored state.
+func (r *RemediationReconciler) finish(ctx context.Context, base, fix *v1.FixSuggestion, phase, message string) error {
 	now := metav1.NewTime(r.now())
 	fix.Status.Phase = phase
 	fix.Status.Message = message
@@ -322,7 +400,7 @@ func (r *RemediationReconciler) terminal(ctx context.Context, fix *v1.FixSuggest
 	if err := r.Status().Patch(ctx, fix, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return err
 	}
-	metrics.RemediationFinished(fix, base.Status.Phase, now.Time)
+	metrics.RemediationFinished(fix, now.Time)
 	return nil
 }
 
@@ -392,35 +470,31 @@ func checkApproval(fix *v1.FixSuggestion) string {
 	return ""
 }
 
-// applyApproved sets the approved values on container and reports whether
-// anything changed. Memory that is neither the recorded previous value nor
-// the approved one means someone else changed it, which stops execution.
-func applyApproved(container *corev1.Container, fix *v1.FixSuggestion) (bool, string) {
-	switch fix.Spec.Action {
-	case "fix_image":
-		if container.Image == fix.Status.Approval.Image {
-			return false, ""
-		}
-		container.Image = fix.Status.Approval.Image
-		return true, ""
-	case "increase_memory":
-		live := memoryOf(*container)
+// hasApproved reports whether container has the approved value.
+func hasApproved(container corev1.Container, fix *v1.FixSuggestion) bool {
+	approval := fix.Status.Approval
+	switch {
+	case approval == nil:
+		return false
+	case fix.Spec.Action == "increase_memory":
+		return approval.Memory != nil && sameQuantity(memoryOf(container).Limit, approval.Memory.Limit)
+	}
+	return container.Image == approval.Image
+}
+
+// applyApproved sets the approved value on container.
+func applyApproved(container *corev1.Container, fix *v1.FixSuggestion) {
+	if fix.Spec.Action == "increase_memory" {
 		approved := *fix.Status.Approval.Memory
-		if sameQuantity(live.Limit, approved.Limit) {
-			return false, ""
-		}
-		if previous := fix.Status.Target.PreviousMemory; previous == nil || !sameQuantity(live.Limit, previous.Limit) {
-			return false, fmt.Sprintf("the memory limit was changed to %s by someone else during execution; handle manually", live.Limit)
-		}
 		// A template without a memory request keeps relying on the API server
 		// defaulting it to the limit, so the request still scales with it.
-		if live.Request == "" {
+		if memoryOf(*container).Request == "" {
 			approved.Request = ""
 		}
 		setMemory(container, approved)
-		return true, ""
+		return
 	}
-	return false, ""
+	container.Image = fix.Status.Approval.Image
 }
 
 func containerIndex(deployment *appsv1.Deployment, name string) int {

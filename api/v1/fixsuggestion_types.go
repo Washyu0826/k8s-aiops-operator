@@ -63,8 +63,9 @@ type AffectedPod struct {
 // can be Approved or Rejected; only Approved/Executing suggestions execute a
 // change; only Executing/Verifying suggestions observe rollout health.
 // Resolved, Failed, Rejected, and Obsolete are terminal: no controller acts on
-// them again. Obsolete means the workload itself is gone, which is not the
-// same as the fault having been fixed.
+// them again. Obsolete means there is nothing left to judge: the workload is
+// gone, or someone else replaced the approved value before it was verified.
+// Neither says that the fault was fixed.
 const (
 	PhaseProposed  = "Proposed"
 	PhaseApproved  = "Approved"
@@ -100,8 +101,10 @@ type ApprovalInfo struct {
 }
 
 // RemediationTarget is the workload resolved (once, at execution time) as the
-// owner to mutate, plus the generation observed immediately before the
-// mutation so rollout verification knows what "done" means.
+// owner to mutate. Generation is the one the change is based on while the
+// suggestion is Executing, and the one the change produced from then on. A
+// closed suggestion with a target but without Applied stopped in between: the
+// change may have been made.
 // Previous* hold the values the change replaced, so a rollback restores
 // exactly those and nothing else.
 type RemediationTarget struct {

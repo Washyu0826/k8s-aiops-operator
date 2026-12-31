@@ -120,7 +120,11 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 	var baseline *v1.MemoryResources
 	if failure.Reason == "OOMKilled" {
 		var why string
-		if baseline, why = memoryBaseline(ctx, r.Nodes, pod, failure.Container); baseline != nil {
+		var err error
+		if baseline, why, err = memoryBaseline(ctx, r.Nodes, pod, failure.Container); err != nil {
+			return err
+		}
+		if baseline != nil {
 			advice.Action = "increase_memory"
 			advice.Suggestion = fmt.Sprintf("The container exceeded its own %s limit on a node without memory pressure. "+
 				"Approve a limit between 1.25x and 2x the current one; the request scales with it.", baseline.Limit)

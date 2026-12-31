@@ -186,6 +186,9 @@ func (in *incident) state() (label, tone, group string) {
 	case v1.PhaseRolledBack:
 		return "Rolled back", "back", groupClosed
 	case v1.PhaseFailed:
+		if in.uncertain() {
+			return "Stopped part-way, check it", "bad", groupClosed
+		}
 		if !applied {
 			return "Refused, no change made", "bad", groupClosed
 		}
@@ -193,9 +196,15 @@ func (in *incident) state() (label, tone, group string) {
 	case v1.PhaseRejected:
 		return "Dismissed", "mute", groupClosed
 	case v1.PhaseObsolete:
-		return "Workload is gone", "mute", groupClosed
+		return "No longer applies", "mute", groupClosed
 	}
 	return in.Status.Phase, "mute", groupClosed
+}
+
+// uncertain reports that the operator stopped between deciding on the change
+// and recording it, and could not find out later whether it was made.
+func (in *incident) uncertain() bool {
+	return v1.IsTerminalPhase(in.Status.Phase) && in.Status.Target != nil && !in.Status.Applied
 }
 
 func (in *incident) steps(model string) []step {
@@ -230,6 +239,8 @@ func (in *incident) steps(model string) []step {
 	switch {
 	case s.Applied:
 		changed = step{Name: "Change", State: "done", Note: "New " + in.Field, At: s.ExecutedAt, Took: between(approvedAt, s.ExecutedAt)}
+	case in.uncertain():
+		changed = step{Name: "Change", State: "stop", Note: "May have been made", At: s.CompletedAt}
 	case s.Phase == v1.PhaseApproved || s.Phase == v1.PhaseExecuting:
 		changed.State, changed.Note = "now", "Applying"
 	case s.Phase == v1.PhaseFailed:

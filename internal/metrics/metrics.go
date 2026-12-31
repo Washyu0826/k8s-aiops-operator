@@ -23,7 +23,7 @@ const (
 	outcomeFailed     = "failed"      // applied or possibly applied, and left for a human
 	outcomeRefused    = "refused"     // a safety check stopped it before any change
 	outcomeNotNeeded  = "not_needed"  // the failure had already cleared
-	outcomeObsolete   = "obsolete"    // the workload is gone
+	outcomeObsolete   = "obsolete"    // the workload is gone, or someone else replaced the change
 )
 
 var (
@@ -151,20 +151,18 @@ func Decided(fix *v1.FixSuggestion, now time.Time) {
 	}
 }
 
-// RemediationFinished records a persisted terminal phase. previous is the phase
-// the suggestion was in before.
-func RemediationFinished(fix *v1.FixSuggestion, previous string, now time.Time) {
-	action, outcome := oneOf(fix.Spec.Action, actions), remediationOutcome(fix, previous)
+// RemediationFinished records a persisted terminal phase.
+func RemediationFinished(fix *v1.FixSuggestion, now time.Time) {
+	action, outcome := oneOf(fix.Spec.Action, actions), remediationOutcome(fix)
 	remediations.WithLabelValues(action, outcome).Inc()
 	if fix.Status.Applied && fix.Status.Approval != nil && fix.Status.Approval.At != nil {
 		remediationDuration.WithLabelValues(action, outcome).Observe(since(fix.Status.Approval.At.Time, now))
 	}
 }
 
-func remediationOutcome(fix *v1.FixSuggestion, previous string) string {
-	// Executing is written before the Deployment is patched and Applied after, so
-	// a restart in between leaves a change that may or may not have landed.
-	touched := fix.Status.Applied || previous == v1.PhaseExecuting
+func remediationOutcome(fix *v1.FixSuggestion) string {
+	// A target without Applied means the change may or may not have landed.
+	touched := fix.Status.Applied || fix.Status.Target != nil
 	switch fix.Status.Phase {
 	case v1.PhaseRolledBack:
 		return outcomeRolledBack

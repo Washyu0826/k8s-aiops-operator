@@ -100,6 +100,17 @@ func memoryDeployment(limit, request string) *appsv1.Deployment {
 	return d
 }
 
+// diagnosedReplicaSet is the ReplicaSet of the revision approvedMemorySuggestion
+// was diagnosed on, with the template deployment has now.
+func diagnosedReplicaSet(deployment *appsv1.Deployment) *appsv1.ReplicaSet {
+	rs := replicaSetFixture("default", "web-abc", "web", "deploy-1")
+	revision := map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: "abc"}
+	rs.Labels = revision
+	rs.Spec.Template = *deployment.Spec.Template.DeepCopy()
+	rs.Spec.Template.Labels = revision
+	return rs
+}
+
 func approvedMemorySuggestion() *v1.FixSuggestion {
 	return &v1.FixSuggestion{
 		ObjectMeta: metav1.ObjectMeta{Name: "fix-mem-1", Namespace: "default", Labels: map[string]string{ManagedByLabel: ManagedByValue, WorkloadUIDLabel: "deploy-1"}},
@@ -138,7 +149,7 @@ func liveMemory(t *testing.T, c client.Client) v1.MemoryResources {
 }
 
 func TestExecuteIncreasesLimitAndScaledRequest(t *testing.T) {
-	c := testClient(t, memoryDeployment("32Mi", "16Mi"), replicaSetFixture("default", "web-abc", "web", "deploy-1"),
+	c := testClient(t, memoryDeployment("32Mi", "16Mi"), diagnosedReplicaSet(memoryDeployment("32Mi", "16Mi")),
 		oomPod("web-abc-1", "pod-1", time.Now()), approvedMemorySuggestion())
 	got := reconcileFix(t, &RemediationReconciler{Client: c}, approvedMemorySuggestion())
 	if got.Status.Phase != v1.PhaseVerifying {
@@ -168,7 +179,7 @@ func TestRunningBetweenOOMKillsStillCountsAsFailing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := oomPod("web-abc-1", "pod-1", now.Add(-tc.killed))
 			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
-			c := testClient(t, memoryDeployment("32Mi", "16Mi"), replicaSetFixture("default", "web-abc", "web", "deploy-1"),
+			c := testClient(t, memoryDeployment("32Mi", "16Mi"), diagnosedReplicaSet(memoryDeployment("32Mi", "16Mi")),
 				pod, approvedMemorySuggestion())
 			got := reconcileFix(t, &RemediationReconciler{Client: c, Now: func() time.Time { return now }}, approvedMemorySuggestion())
 			if got.Status.Phase != tc.wantPhase {
@@ -320,7 +331,7 @@ func TestTemplateWithoutRequestStaysWithoutRequestThroughRollback(t *testing.T) 
 	fix := approvedMemorySuggestion()
 	fix.Spec.Memory = &v1.MemoryResources{Limit: "32Mi", Request: "32Mi"} // as seen on the Pod
 	fix.Status.Approval.Memory = &v1.MemoryResources{Limit: "48Mi", Request: "48Mi"}
-	c := testClient(t, deployment, replicaSetFixture("default", "web-abc", "web", "deploy-1"), oomPod("web-abc-1", "pod-1", time.Now()), fix)
+	c := testClient(t, deployment, diagnosedReplicaSet(deployment), oomPod("web-abc-1", "pod-1", time.Now()), fix)
 	r := &RemediationReconciler{Client: c}
 
 	got := reconcileFix(t, r, fix)
