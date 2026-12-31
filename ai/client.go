@@ -4,6 +4,8 @@ type Input struct {
 	Reason string
 	Events string
 	Logs   string
+	// InitContainer says whether the failing container is an init container.
+	InitContainer bool
 }
 
 type Advice struct {

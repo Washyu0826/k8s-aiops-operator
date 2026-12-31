@@ -35,16 +35,9 @@ type EvidenceCollector interface {
 	Collect(context.Context, *corev1.Pod, string) Evidence
 }
 
-// Refiner errors are logged, so they must not contain request or response text.
-type Refiner interface {
-	Refine(context.Context, ai.Input, ai.Advice) (ai.Advice, error)
-}
-
 type PodReconciler struct {
 	client.Client
 	Collector EvidenceCollector
-	// Refiner is optional. When it fails, the rule-based advice is kept.
-	Refiner Refiner
 	// Nodes reads Nodes for the increase_memory precondition; optional. It
 	// should be an uncached reader: the operator only has get on nodes.
 	Nodes client.Reader
@@ -135,21 +128,6 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 			advice.Evidence = append(advice.Evidence, "No memory change offered: "+why+".")
 		}
 	}
-	source := "rules"
-	if r.Refiner != nil {
-		refineCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		refined, err := r.Refiner.Refine(refineCtx, input, advice)
-		cancel()
-		// The model may only reword the explanation; a changed action is discarded.
-		switch {
-		case err != nil:
-			ctrl.LoggerFrom(ctx).Info("model explanation unavailable, keeping rules", "cause", err.Error())
-		case refined.Action != advice.Action:
-			ctrl.LoggerFrom(ctx).Info("model changed the action, keeping rules")
-		default:
-			advice, source = refined, "llm"
-		}
-	}
 	sequence++
 	labels := map[string]string{
 		ManagedByLabel:   ManagedByValue,
@@ -175,7 +153,7 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 			Suggestion: advice.Suggestion, Action: advice.Action,
 			PodName: pod.Name, PodNamespace: pod.Namespace, PodUID: string(pod.UID),
 			ContainerName: failure.Container, FailureReason: failure.Reason, FailureFamily: family,
-			Workload: workload, Fingerprint: fingerprint, CausedBy: causedBy, Memory: baseline, Source: source,
+			Workload: workload, Fingerprint: fingerprint, CausedBy: causedBy, Memory: baseline,
 			Evidence: append(advice.Evidence, evidence.Warnings...),
 		},
 	}

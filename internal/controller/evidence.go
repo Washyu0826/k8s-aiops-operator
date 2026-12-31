@@ -7,13 +7,22 @@ import (
 	"sort"
 	"strings"
 
+	"ai-operator/ai"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
 )
 
-const maxLogBytes int64 = 8192
+const (
+	// maxLogBytes is how much of each log is kept, counted from its end: the
+	// last lines before an exit are the ones that explain it.
+	maxLogBytes = 8192
+	// maxLogRead bounds what is read. limitBytes keeps the start of the
+	// requested lines, so it must stay well above maxLogBytes.
+	maxLogRead int64 = 1 << 20
+)
 
 type KubernetesCollector struct {
 	Client kubernetes.Interface
@@ -63,7 +72,7 @@ func (c *KubernetesCollector) Collect(ctx context.Context, pod *corev1.Pod, cont
 }
 
 func (c *KubernetesCollector) logs(ctx context.Context, pod *corev1.Pod, container string, previous bool) (string, error) {
-	tailLines, limit := int64(100), maxLogBytes
+	tailLines, limit := int64(100), maxLogRead
 	stream, err := c.Client.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{
 		Container: container, Previous: previous, TailLines: &tailLines, LimitBytes: &limit,
 	}).Stream(ctx)
@@ -71,8 +80,23 @@ func (c *KubernetesCollector) logs(ctx context.Context, pod *corev1.Pod, contain
 		return "", err
 	}
 	defer stream.Close()
-	data, err := io.ReadAll(io.LimitReader(stream, maxLogBytes))
-	return string(data), err
+	data, err := io.ReadAll(io.LimitReader(stream, maxLogRead))
+	// Redact before cutting: a cut can separate a secret from the name that
+	// identifies it as one.
+	return keepEnd(ai.Redact(string(data)), maxLogBytes), err
+}
+
+// keepEnd returns the last limit bytes of s, starting at a line boundary when
+// there is one.
+func keepEnd(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	s = s[len(s)-limit:]
+	if i := strings.IndexByte(s, '\n'); i >= 0 && i+1 < len(s) {
+		return s[i+1:]
+	}
+	return strings.ToValidUTF8(s, "")
 }
 
 func hasPreviousContainer(pod *corev1.Pod, name string) bool {

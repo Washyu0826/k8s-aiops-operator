@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"testing"
 
-	"ai-operator/ai"
 	v1 "ai-operator/api/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -244,53 +243,6 @@ func TestFailureDetection(t *testing.T) {
 			}
 			if len(got) != 1 || got[0].Reason != tc.want || got[0].Container != "app" {
 				t.Fatalf("got %+v, want %s", got, tc.want)
-			}
-		})
-	}
-}
-
-type stubRefiner struct {
-	advice ai.Advice
-	err    error
-}
-
-func (s stubRefiner) Refine(_ context.Context, _ ai.Input, base ai.Advice) (ai.Advice, error) {
-	if s.err != nil {
-		return base, s.err
-	}
-	return s.advice, nil
-}
-
-func TestRefinerResultIsUsedOnlyWhenActionIsUnchanged(t *testing.T) {
-	cases := []struct {
-		name        string
-		refiner     stubRefiner
-		wantSource  string
-		wantProblem string
-	}{
-		{"accepted", stubRefiner{advice: ai.Advice{Problem: "refined", Action: "fix_image"}}, "llm", "refined"},
-		{"error falls back", stubRefiner{err: errors.New("timeout")}, "rules", "Container image could not be pulled"},
-		{"changed action discarded", stubRefiner{advice: ai.Advice{Problem: "refined", Action: "increase_memory"}}, "rules", "Container image could not be pulled"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			pod := failingPod()
-			c := testClient(t, pod)
-			r := &PodReconciler{Client: c, Collector: &countingCollector{}, Refiner: tc.refiner}
-			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}); err != nil {
-				t.Fatal(err)
-			}
-			list := &v1.FixSuggestionList{}
-			if err := c.List(ctx, list); err != nil {
-				t.Fatal(err)
-			}
-			if len(list.Items) != 1 {
-				t.Fatalf("suggestions=%d, want 1", len(list.Items))
-			}
-			spec := list.Items[0].Spec
-			if spec.Source != tc.wantSource || spec.Problem != tc.wantProblem || spec.Action != "fix_image" {
-				t.Fatalf("source=%q problem=%q action=%q", spec.Source, spec.Problem, spec.Action)
 			}
 		})
 	}

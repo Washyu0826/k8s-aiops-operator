@@ -15,7 +15,7 @@ func env(values map[string]string) func(string) string {
 	return func(name string) string { return values[name] }
 }
 
-func TestRefinerFromEnvSelectsProvider(t *testing.T) {
+func TestDiagnoserFromEnvSelectsProvider(t *testing.T) {
 	cases := []struct {
 		name         string
 		env          map[string]string
@@ -32,7 +32,7 @@ func TestRefinerFromEnvSelectsProvider(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := RefinerFromEnv(env(tc.env))
+			got, err := DiagnoserFromEnv(env(tc.env))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -43,7 +43,7 @@ func TestRefinerFromEnvSelectsProvider(t *testing.T) {
 				return
 			}
 			if got == nil {
-				t.Fatal("got rules only, want a refiner")
+				t.Fatal("got rules only, want a diagnoser")
 			}
 			if got.Provider.Name != tc.wantProvider || got.Model != tc.wantModel || got.Thinking != tc.wantThinking {
 				t.Fatalf("provider=%q model=%q thinking=%v", got.Provider.Name, got.Model, got.Thinking)
@@ -55,7 +55,7 @@ func TestRefinerFromEnvSelectsProvider(t *testing.T) {
 	}
 }
 
-func TestRefinerFromEnvRejectsContradictions(t *testing.T) {
+func TestDiagnoserFromEnvRejectsContradictions(t *testing.T) {
 	cases := map[string]struct {
 		env  map[string]string
 		want string
@@ -68,9 +68,9 @@ func TestRefinerFromEnvRejectsContradictions(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := RefinerFromEnv(env(tc.env))
+			got, err := DiagnoserFromEnv(env(tc.env))
 			if err == nil || got != nil {
-				t.Fatalf("got refiner=%v err=%v, want an error", got != nil, err)
+				t.Fatalf("got diagnoser=%v err=%v, want an error", got != nil, err)
 			}
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error %q does not mention %q", err, tc.want)
@@ -83,7 +83,7 @@ func TestRefinerFromEnvRejectsContradictions(t *testing.T) {
 }
 
 // Both vendors reason by default, so the request must always say which mode it wants.
-func TestRefineSendsProviderThinkingField(t *testing.T) {
+func TestDiagnoseSendsProviderThinkingField(t *testing.T) {
 	cases := []struct {
 		name     string
 		provider Provider
@@ -100,13 +100,12 @@ func TestRefineSendsProviderThinkingField(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var seen string
-			srv := fakeModel(t, `{"problem":"p","reason":"r","suggestion":"s","cited_events":["[BackOff] restarting"]}`, http.StatusOK, &seen)
+			srv := fakeModel(t, answer("app_missing_env", missingToken), http.StatusOK, &seen)
 			defer srv.Close()
 
-			z := &Refiner{Provider: tc.provider, APIKey: "test-key", Model: tc.provider.DefaultModel, Endpoint: srv.URL, Thinking: tc.thinking}
-			in := Input{Reason: "CrashLoopBackOff", Events: "[BackOff] restarting"}
-			if _, err := z.Refine(context.Background(), in, Diagnose(in)); err != nil {
-				t.Fatal(err)
+			d := &Diagnoser{Provider: tc.provider, APIKey: "test-key", Model: tc.provider.DefaultModel, Endpoint: srv.URL, Thinking: tc.thinking}
+			if got := d.Diagnose(context.Background(), crashInput()); got.Outcome != OutcomeAnswered {
+				t.Fatalf("unexpected diagnosis: %+v", got)
 			}
 			var body map[string]any
 			if err := json.Unmarshal([]byte(seen), &body); err != nil {
@@ -122,20 +121,19 @@ func TestRefineSendsProviderThinkingField(t *testing.T) {
 	}
 }
 
-func TestRefineReportsTruncatedOutput(t *testing.T) {
+func TestDiagnoseReportsTruncatedOutput(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"secret-echo"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"secret-echo"}}],"usage":{"completion_tokens":600}}`))
 	}))
 	defer srv.Close()
 
-	z := &Refiner{Provider: Qwen, APIKey: "test-key", Model: "m", Endpoint: srv.URL}
-	_, err := z.Refine(context.Background(), Input{}, Advice{})
-	if err == nil || !strings.Contains(err.Error(), "token limit") || strings.Contains(err.Error(), "secret-echo") {
-		t.Fatalf("unexpected error: %v", err)
+	got := (&Diagnoser{Provider: Qwen, APIKey: "test-key", Model: "m", Endpoint: srv.URL}).Diagnose(context.Background(), crashInput())
+	if got.Outcome != OutcomeFailed || got.Message != "model output was cut off at the token limit" || got.OutputTokens != 600 {
+		t.Fatalf("unexpected diagnosis: %+v", got)
 	}
 }
 
-func TestRefineNamesTransportFailures(t *testing.T) {
+func TestDiagnoseNamesTransportFailures(t *testing.T) {
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	defer slow.Close()
@@ -162,9 +160,9 @@ func TestRefineNamesTransportFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			z := &Refiner{Provider: Qwen, APIKey: "test-key", Model: "m", Endpoint: tc.endpoint}
-			if _, err := z.Refine(ctx, Input{}, Advice{}); err == nil || err.Error() != tc.want {
-				t.Fatalf("got %v, want %q", err, tc.want)
+			got := (&Diagnoser{Provider: Qwen, APIKey: "test-key", Model: "m", Endpoint: tc.endpoint}).Diagnose(ctx, crashInput())
+			if got.Outcome != OutcomeFailed || got.Message != tc.want {
+				t.Fatalf("got %+v, want %q", got, tc.want)
 			}
 		})
 	}

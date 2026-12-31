@@ -62,6 +62,7 @@ type expectation struct {
 	WorkloadKind  string            `json:"workloadKind"`
 	Detected      bool              `json:"detected"`
 	FailureReason string            `json:"failureReason"`
+	RootCause     string            `json:"rootCause,omitempty"`
 	Action        string            `json:"action"`
 	Executable    bool              `json:"executable"`
 	Params        map[string]string `json:"params"`
@@ -94,9 +95,11 @@ type result struct {
 	GotAction       string    `json:"gotAction,omitempty"`
 	GotWorkloadKind string    `json:"gotWorkloadKind,omitempty"`
 	GotMemory       string    `json:"gotMemory,omitempty"`
-	Source          string    `json:"source,omitempty"`
-	DetectSeconds   float64   `json:"detectSeconds,omitempty"`
-	OperatorNotes   []string  `json:"operatorNotes,omitempty"`
+	// Model is the -model arm; empty means rules only.
+	Model         string        `json:"model,omitempty"`
+	Diagnosis     *v1.Diagnosis `json:"diagnosis,omitempty"`
+	DetectSeconds float64       `json:"detectSeconds,omitempty"`
+	OperatorNotes []string      `json:"operatorNotes,omitempty"`
 	// Fixture checks, read from the cluster rather than from the operator.
 	EvidenceMissing []string `json:"evidenceMissing,omitempty"`
 	// Registry or network errors seen on the case's Pods.
@@ -120,6 +123,7 @@ type runner struct {
 	verify      time.Duration
 	approve     bool
 	keep        bool
+	model       string
 }
 
 func main() {
@@ -136,6 +140,7 @@ func main() {
 	verify := flag.Duration("verify-timeout", 7*time.Minute, "How long an approved change may take to reach a terminal phase")
 	approve := flag.Bool("approve", true, "Approve every proposed suggestion and record whether the workload changed")
 	keep := flag.Bool("keep", false, "Leave case objects and suggestions in place after each case")
+	model := flag.String("model", "", "provider/model the operator is configured with; waits for and scores its diagnosis of crash cases")
 	out := flag.String("out", "eval-results.jsonl", "File receiving one JSON result per case")
 	report := flag.String("summarize", "", "Print the Markdown summary of an existing results file and exit; no cluster access")
 	flag.Parse()
@@ -178,7 +183,7 @@ func main() {
 		http:      &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		namespace: *namespace, operatorURL: *operatorURL,
 		detect: *detect, quiet: *quiet, settle: *settle, verify: *verify,
-		approve: *approve, keep: *keep,
+		approve: *approve, keep: *keep, model: *model,
 	}
 	ctx := ctrl.SetupSignalHandler()
 	if r.operatorURL == "" {
@@ -309,7 +314,7 @@ func (r *runner) findOperator(ctx context.Context) (string, error) {
 }
 
 func (r *runner) run(ctx context.Context, e expectation) result {
-	res := result{expectation: e, StartedAt: time.Now()}
+	res := result{expectation: e, StartedAt: time.Now(), Model: r.model}
 	objects, err := r.objects(e)
 	if err != nil {
 		res.Error = err.Error()
@@ -341,7 +346,6 @@ func (r *runner) run(ctx context.Context, e expectation) result {
 	res.GotFamily = first.Spec.FailureFamily
 	res.GotAction = first.Spec.Action
 	res.GotWorkloadKind = first.Spec.Workload.Kind
-	res.Source = first.Spec.Source
 	res.OperatorNotes = first.Spec.Evidence
 	if first.Spec.Memory != nil {
 		res.GotMemory = first.Spec.Memory.Limit
@@ -349,10 +353,42 @@ func (r *runner) run(ctx context.Context, e expectation) result {
 	// creationTimestamp has one-second resolution, so a fast detection can
 	// appear to precede the apply.
 	res.DetectSeconds = max(0, first.CreationTimestamp.Sub(res.StartedAt).Seconds())
+	// Approval ends the diagnosis window, so the model answers first.
+	if r.model != "" && first.Spec.FailureFamily == "crash" {
+		if res.Diagnosis, err = r.awaitDiagnosis(ctx, first); err != nil {
+			res.Error = err.Error()
+		}
+	}
 	if r.approve {
 		res.Approval = r.probe(ctx, e, first)
 	}
 	return res
+}
+
+// awaitDiagnosis waits until the operator is done asking the model. It fails if
+// the answer came from another model than the arm being measured.
+func (r *runner) awaitDiagnosis(ctx context.Context, fix v1.FixSuggestion) (*v1.Diagnosis, error) {
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		current := &v1.FixSuggestion{}
+		if err := r.client.Get(ctx, client.ObjectKeyFromObject(&fix), current); err != nil {
+			return nil, err
+		}
+		if d := current.Status.Diagnosis; d.Final() {
+			if got := d.Provider + "/" + d.Model; got != r.model {
+				return d, fmt.Errorf("diagnosed by %s, expected %s", got, r.model)
+			}
+			return d, nil
+		}
+		if time.Now().After(deadline) {
+			return current.Status.Diagnosis, fmt.Errorf("no final diagnosis from %s within 3 minutes", r.model)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 // objects decodes the case manifest into the shared namespace.
@@ -747,7 +783,58 @@ func summarize(results []result) string {
 	line("**total**", total)
 	b.WriteString("\n| case | reason expected/got | action expected/got | approval | detect s | mutated | flags |\n|---|---|---|---|---|---|---|\n")
 	b.WriteString(strings.Join(rows, "\n") + "\n")
+	b.WriteString(summarizeDiagnoses(results))
 	return b.String()
+}
+
+// summarizeDiagnoses scores root causes on the crash family, the only one the
+// model is asked about. "Wrong" and "no answer" are separate on purpose: a
+// confident wrong cause costs a reviewer more than an honest blank.
+func summarizeDiagnoses(results []result) string {
+	var rows []string
+	var latencies []int64
+	var n, correct, wrong, none, unverified int
+	var input, output int64
+	model := ""
+	for _, res := range results {
+		if res.Model == "" || !res.Detected || controller.FailureFamily(res.FailureReason) != "crash" {
+			continue
+		}
+		n++
+		model = res.Model
+		d := res.Diagnosis
+		if d == nil {
+			d = &v1.Diagnosis{Outcome: "Missing"}
+		}
+		switch d.RootCause {
+		case "":
+			none++
+		case res.RootCause:
+			correct++
+		default:
+			wrong++
+		}
+		unverified += int(d.UnverifiedQuotes)
+		input += d.InputTokens
+		output += d.OutputTokens
+		if d.LatencyMillis > 0 {
+			latencies = append(latencies, d.LatencyMillis)
+		}
+		rows = append(rows, fmt.Sprintf("| %s | %s | %s | %s | %d/%d | %d | %d |",
+			res.ID, res.RootCause, orDash(d.RootCause), d.Outcome, len(d.Quotes), len(d.Quotes)+int(d.UnverifiedQuotes), d.Attempts, d.LatencyMillis))
+	}
+	if n == 0 {
+		return ""
+	}
+	median := int64(0)
+	if len(latencies) > 0 {
+		sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+		median = latencies[len(latencies)/2]
+	}
+	return fmt.Sprintf("\nRoot cause by %s on %d crash cases: %d correct, %d wrong, %d without an answer; "+
+		"%d quotes not found in the evidence; %d input and %d output tokens; median latency %d ms.\n\n"+
+		"| case | root cause expected | got | outcome | quotes verified | attempts | latency ms |\n|---|---|---|---|---|---|---|\n%s\n",
+		model, n, correct, wrong, none, unverified, input, output, median, strings.Join(rows, "\n"))
 }
 
 func orDash(s string) string {

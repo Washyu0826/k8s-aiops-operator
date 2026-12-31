@@ -31,7 +31,6 @@ type FixSuggestionSpec struct {
 	// increase_memory precondition held, and is the baseline an approved limit
 	// is bounded against.
 	Memory   *MemoryResources `json:"memory,omitempty"`
-	Source   string           `json:"source,omitempty"`
 	Evidence []string         `json:"evidence,omitempty"`
 }
 
@@ -117,6 +116,39 @@ type RemediationTarget struct {
 	PreviousMemory *MemoryResources `json:"previousMemory,omitempty"`
 }
 
+// MaxDiagnosisAttempts bounds model calls per suggestion.
+const MaxDiagnosisAttempts = 2
+
+// Diagnosis is a model's explanation of a crash. It informs the reviewer and
+// nothing else: no controller reads it to choose, authorize or run an action,
+// which is why it lives in status and not next to spec.action.
+type Diagnosis struct {
+	// Outcome is Answered, Undetermined, Rejected, Failed or Skipped. RootCause,
+	// Summary, NextCheck and Quotes are set only for Answered.
+	Outcome   string `json:"outcome"`
+	RootCause string `json:"rootCause,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	NextCheck string `json:"nextCheck,omitempty"`
+	// Quotes are redacted excerpts of the Pod's events and logs that the model
+	// cited and the operator found there.
+	Quotes           []string `json:"quotes,omitempty"`
+	UnverifiedQuotes int32    `json:"unverifiedQuotes,omitempty"`
+	Message          string   `json:"message,omitempty"`
+	Provider         string   `json:"provider,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	// Attempts, tokens and latency are totals over all attempts.
+	Attempts      int32        `json:"attempts,omitempty"`
+	InputTokens   int64        `json:"inputTokens,omitempty"`
+	OutputTokens  int64        `json:"outputTokens,omitempty"`
+	LatencyMillis int64        `json:"latencyMillis,omitempty"`
+	At            *metav1.Time `json:"at,omitempty"`
+}
+
+// Final reports whether no further attempt will be made.
+func (d *Diagnosis) Final() bool {
+	return d != nil && (d.Outcome == "Answered" || d.Outcome == "Undetermined" || d.Attempts >= MaxDiagnosisAttempts)
+}
+
 type FixSuggestionStatus struct {
 	Applied            bool               `json:"applied"`
 	AppliedAt          *metav1.Time       `json:"appliedAt,omitempty"`
@@ -128,11 +160,12 @@ type FixSuggestionStatus struct {
 	RejectedReason     string             `json:"rejectedReason,omitempty"`
 	Approval           *ApprovalInfo      `json:"approval,omitempty"`
 	Target             *RemediationTarget `json:"target,omitempty"`
+	Diagnosis          *Diagnosis         `json:"diagnosis,omitempty"`
 	VerifyDeadline     *metav1.Time       `json:"verifyDeadline,omitempty"`
 	// RolloutReadyAt starts the post-rollout observation window for actions
 	// that need one (increase_memory waits for no new OOMKilled).
 	RolloutReadyAt *metav1.Time `json:"rolloutReadyAt,omitempty"`
-	ExecutedAt         *metav1.Time       `json:"executedAt,omitempty"`
+	ExecutedAt     *metav1.Time `json:"executedAt,omitempty"`
 	// CompletedAt is when the suggestion reached a terminal phase; recurrences
 	// within the cooldown after it are merged instead of opening a new one.
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`

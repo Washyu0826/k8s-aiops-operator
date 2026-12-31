@@ -4,7 +4,7 @@ A Go-based Kubernetes operator that observes Pod failures, records reviewable
 `FixSuggestion` resources, and — only after a human approves a specific,
 verified parameter (e.g. an image reference) — executes exactly one bounded,
 verified remediation action. Diagnosis is **rule-based**; an optional Zhipu GLM
-or Alibaba Cloud Qwen model can reword the explanation, but never chooses the action.
+or Alibaba Cloud Qwen model can explain why a container crashes, but never chooses the action.
 
 ## What works
 
@@ -236,21 +236,37 @@ it. After a rollback, the follow-up suggestion for the abandoned revision stays
 matches its baseline. A memory limit that comes from a LimitRange default rather
 than the template is not patched.
 
-The rules consume structured status. Logs/events are collected for the future
-diagnostic interface, but this release records only their availability and does
-not claim to infer a root cause from their contents. OOMKilled alone does not
+The rules consume structured status. They record only whether logs and events were
+available and do not infer a root cause from their contents; the optional model
+below does that for crashes. OOMKilled alone does not
 establish that a larger limit is appropriate, which is why `increase_memory`
 needs the node and limit preconditions above and a human-chosen value.
 
-### Optional model explanation
+### Optional root-cause explanation
 
-With an API key, the operator sends the observed failure reason and Pod event
-lines — never container logs — to a model and asks for a JSON explanation that
-quotes the events it relies on. Event lines are not redacted. The result is used
-only if at least one quote (12+ characters, whitespace-normalized) appears in the
-observed events and the action is unchanged; otherwise, and on any timeout (15 s)
-or error, the rule-based advice is kept and the cause is logged. `spec.source`
-records `rules` or `llm`.
+For most failures Kubernetes status already names the problem. A crash is the
+exception: `CrashLoopBackOff` says that a container keeps exiting, not why. With an
+API key, a separate controller asks a model that one question and writes the
+answer to `status.diagnosis`:
+
+- The model picks one cause from a fixed list (`app_bad_command`,
+  `app_missing_env`, `app_exits_error`, `invalid_probe`,
+  `init_container_failure`) or answers `undetermined`.
+- It must quote the logs or events. The operator looks each quote up in the text
+  it sent; an answer without a single real quote is rejected. "Back-off restarting"
+  events are not sent, because a symptom must not pass as evidence.
+- It cannot affect a fix. The answer has no field for an action, and no controller
+  reads `status.diagnosis`.
+- It cannot slow down detection. The rule-based suggestion is created first, and
+  the model has its own queue, a 15 s timeout and at most two attempts.
+- Every attempt's outcome, tokens and latency are recorded.
+
+**What leaves the cluster:** the last 8 KB of the current and previous container
+logs, plus Pod events. Credentials, email addresses and private IPv4 addresses are
+replaced with `[REDACTED]` first. Redaction works from patterns and can miss a
+secret that is printed without a telling name or format, so the feature is off
+unless a key is configured. Up to three verified, redacted quotes are stored in
+the `FixSuggestion`.
 
 | Provider | Secret (key `api-key`) | Default model |
 |---|---|---|

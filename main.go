@@ -74,17 +74,6 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool, memor
 		// Forbidden read means no memory change is ever proposed.
 		Nodes: mgr.GetAPIReader(),
 	}
-	// The model is optional: without a key the operator runs rules only.
-	diagnosis := "rules"
-	refiner, err := ai.RefinerFromEnv(os.Getenv)
-	if err != nil {
-		return err
-	}
-	if refiner != nil {
-		refiner.HTTP = &http.Client{Timeout: 15 * time.Second}
-		pod.Refiner = refiner
-		diagnosis = "rules+" + refiner.Provider.Name + "/" + refiner.Model
-	}
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("pod-detection").
 		For(&corev1.Pod{}).
@@ -102,6 +91,30 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool, memor
 		For(&v1.FixSuggestion{}).
 		Complete(&controller.RemediationReconciler{Client: mgr.GetClient(), MemorySoak: memorySoak}); err != nil {
 		return err
+	}
+	// The model is optional and has its own controller and queue, so a slow or
+	// unreachable provider delays explanations but never detection or fixes.
+	diagnosis := "rules"
+	diagnoser, err := ai.DiagnoserFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if diagnoser != nil {
+		diagnoser.HTTP = &http.Client{Timeout: 15 * time.Second}
+		diagnosis = "rules+" + diagnoser.Provider.Name + "/" + diagnoser.Model
+		if err := ctrl.NewControllerManagedBy(mgr).
+			Named("fixsuggestion-diagnosis").
+			For(&v1.FixSuggestion{}).
+			Complete(&controller.DiagnosisReconciler{
+				Client:    mgr.GetClient(),
+				Live:      mgr.GetAPIReader(),
+				Collector: pod.Collector,
+				Model:     diagnoser,
+				Provider:  diagnoser.Provider.Name,
+				ModelName: diagnoser.Model,
+			}); err != nil {
+			return err
+		}
 	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
 		return err

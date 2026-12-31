@@ -49,7 +49,7 @@ var Qwen = Provider{
 
 var providers = []Provider{Zhipu, Qwen}
 
-// RefinerFromEnv builds the optional model client. It returns nil without an
+// DiagnoserFromEnv builds the optional model client. It returns nil without an
 // error when no API key is configured, which means rules only. A contradictory
 // configuration is an error rather than a fallback: silently running rules
 // only would make an evaluation of the model measure the wrong thing.
@@ -58,34 +58,34 @@ var providers = []Provider{Zhipu, Qwen}
 //	LLM_MODEL     model id; defaults to the provider's DefaultModel
 //	LLM_ENDPOINT  full https chat completions URL; defaults to the provider's
 //	LLM_THINKING  off (default) or on
-func RefinerFromEnv(getenv func(string) string) (*Refiner, error) {
+func DiagnoserFromEnv(getenv func(string) string) (*Diagnoser, error) {
 	provider, err := selectProvider(getenv)
 	if err != nil || provider == nil {
 		return nil, err
 	}
-	refiner := &Refiner{
+	diagnoser := &Diagnoser{
 		Provider: *provider,
 		APIKey:   getenv(provider.KeyEnv),
 		Model:    getenv("LLM_MODEL"),
 		Endpoint: getenv("LLM_ENDPOINT"),
 	}
-	if refiner.Model == "" {
-		refiner.Model = provider.DefaultModel
+	if diagnoser.Model == "" {
+		diagnoser.Model = provider.DefaultModel
 	}
-	if refiner.Endpoint != "" {
+	if diagnoser.Endpoint != "" {
 		// The API key travels in a header, so plain HTTP is refused.
-		if u, err := url.Parse(refiner.Endpoint); err != nil || u.Scheme != "https" || u.Host == "" {
+		if u, err := url.Parse(diagnoser.Endpoint); err != nil || u.Scheme != "https" || u.Host == "" {
 			return nil, errors.New("LLM_ENDPOINT must be an https URL")
 		}
 	}
 	switch thinking := getenv("LLM_THINKING"); thinking {
 	case "", "off":
 	case "on":
-		refiner.Thinking = true
+		diagnoser.Thinking = true
 	default:
 		return nil, fmt.Errorf("LLM_THINKING must be on or off, got %q", thinking)
 	}
-	return refiner, nil
+	return diagnoser, nil
 }
 
 func selectProvider(getenv func(string) string) (*Provider, error) {

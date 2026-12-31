@@ -58,8 +58,6 @@ spec:
                 fingerprint:
                   type: string
                   pattern: '^[a-f0-9]{64}$'
-                source:
-                  type: string
                 evidence:
                   type: array
                   maxItems: 32
@@ -86,6 +84,49 @@ spec:
                   format: date-time
                 rejectedReason:
                   type: string
+                diagnosis:
+                  type: object
+                  required: ["outcome"]
+                  properties:
+                    outcome:
+                      type: string
+                      enum: ["Answered", "Undetermined", "Rejected", "Failed", "Skipped"]
+                    rootCause:
+                      type: string
+                    summary:
+                      type: string
+                    nextCheck:
+                      type: string
+                    message:
+                      type: string
+                    provider:
+                      type: string
+                    model:
+                      type: string
+                    quotes:
+                      type: array
+                      maxItems: 3
+                      items:
+                        type: string
+                        maxLength: 512
+                    unverifiedQuotes:
+                      type: integer
+                      format: int32
+                    attempts:
+                      type: integer
+                      format: int32
+                    inputTokens:
+                      type: integer
+                      format: int64
+                    outputTokens:
+                      type: integer
+                      format: int64
+                    latencyMillis:
+                      type: integer
+                      format: int64
+                    at:
+                      type: string
+                      format: date-time
                 executedAt:
                   type: string
                   format: date-time
@@ -204,9 +245,9 @@ spec:
         - name: Phase
           type: string
           jsonPath: .status.phase
-        - name: Source
+        - name: Root-Cause
           type: string
-          jsonPath: .spec.source
+          jsonPath: .status.diagnosis.rootCause
         - name: Action
           type: string
           jsonPath: .spec.action

@@ -60,6 +60,7 @@ go build -o runner ./eval/runner
 ```
 
 - holdout 必須加 `-final` 才會執行，只供最後評估。
+- 要評估模型時加上 `-model <provider>/<model>`（例如 `-model qwen/qwen3.8-flash`），值必須和 operator 的設定一致，否則該案例會記為錯誤。runner 會等 crash 類案例的 `status.diagnosis` 完成後才批准，並以 `rootCause` 計分，分成答對、答錯、沒有答案三種。其他類別不會詢問模型，不計入。
 - 非可執行的 fix_image 案例沒有參數，runner 以 `busybox:1.36.1` 批准；operator 不論參數為何都必須拒絕。
 - `keyEvidence` 由 runner 直接從 Pod status、events 與 logs 比對，用來確認案例確實重現；operator 本身不保存原始 events 與 logs。
 - operator 用 `--memory-soak=2m` 縮短觀察期；正式設定是 10 分鐘。

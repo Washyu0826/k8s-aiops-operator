@@ -111,7 +111,11 @@ small { color: #666; }
     <small>{{.Spec.ContainerName}}{{if .Status.Occurrences}} &middot; {{.Status.Occurrences}} Pod(s){{end}}</small>
     {{if .Spec.CausedBy}}<br><small class="warn">Follows approved change {{.Spec.CausedBy}}: the previous fix did not work.</small>{{end}}
     {{if .Status.AffectedPods}}<details><summary><small>affected Pods</small></summary><ul>{{range .Status.AffectedPods}}<li>{{.Name}} &middot; {{.Restarts}} restart(s)</li>{{end}}</ul></details>{{end}}</td>
-  <td>{{.Spec.Problem}}<br><small>{{.Spec.Reason}} &middot; action: {{.Spec.Action}}</small></td>
+  <td>{{.Spec.Problem}}<br><small>{{.Spec.Reason}} &middot; action: {{.Spec.Action}}</small>
+    {{with .Status.Diagnosis}}{{if .RootCause}}<br><strong>Likely cause: {{.RootCause}}</strong> &mdash; {{.Summary}}
+      <ul>{{range .Quotes}}<li><code>{{.}}</code></li>{{end}}</ul>
+      <small>Next check: {{.NextCheck}}<br>Explained by {{.Provider}}/{{.Model}}. The quotes were found in the Pod's output; the conclusion is the model's.</small>
+    {{else}}<br><small>No model explanation ({{.Outcome}}): {{.Message}}</small>{{end}}{{end}}</td>
   <td>{{if .Status.Phase}}{{.Status.Phase}}{{else}}Detected{{end}}</td>
   <td>{{.Status.Message}}</td>
   <td><details><summary>{{len .Spec.Evidence}} item(s)</summary><ul>{{range .Spec.Evidence}}<li>{{.}}</li>{{end}}</ul></details></td>
@@ -337,4 +341,3 @@ func approveMemory(ctx context.Context, reader client.Reader, fix *v1.FixSuggest
 	}
 	return approved, 0, nil
 }
-

@@ -75,3 +75,18 @@ func TestDeepCopyIsolatesMemoryResources(t *testing.T) {
 		t.Fatal("deep copy shares memory state with the original")
 	}
 }
+
+func TestDeepCopyIsolatesDiagnosis(t *testing.T) {
+	now := metav1.Now()
+	original := &FixSuggestion{Status: FixSuggestionStatus{Diagnosis: &Diagnosis{
+		RootCause: "original", Quotes: []string{"original"}, At: now.DeepCopy(),
+	}}}
+	copy := original.DeepCopy()
+	copy.Status.Diagnosis.RootCause = "changed"
+	copy.Status.Diagnosis.Quotes[0] = "changed"
+	copy.Status.Diagnosis.At.Time = now.Add(time.Hour)
+	d := original.Status.Diagnosis
+	if d.RootCause != "original" || d.Quotes[0] != "original" || !d.At.Equal(&now) {
+		t.Fatal("deep copy shares the diagnosis with the original")
+	}
+}

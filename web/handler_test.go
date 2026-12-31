@@ -10,13 +10,13 @@ import (
 	"testing"
 
 	v1 "ai-operator/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 func TestSuggestionsAreScopedAndReadOnly(t *testing.T) {
@@ -193,6 +193,29 @@ func TestIndexHandlerRendersEvidenceAndApprovalForm(t *testing.T) {
 	}
 }
 
+// Model output is derived from container logs, which an attacker may control.
+func TestIndexShowsDiagnosisEscaped(t *testing.T) {
+	c := writerClient(t, &v1.FixSuggestion{
+		ObjectMeta: metav1.ObjectMeta{Name: "fix-1", Namespace: "default"},
+		Spec:       v1.FixSuggestionSpec{PodName: "web-pod", Action: "investigate"},
+		Status: v1.FixSuggestionStatus{Phase: v1.PhaseProposed, Diagnosis: &v1.Diagnosis{
+			Outcome: "Answered", RootCause: "app_missing_env", Summary: "<script>alert(1)</script>",
+			Quotes: []string{"API_TOKEN must be configured"}, Provider: "qwen", Model: "m",
+		}},
+	})
+	recorder := httptest.NewRecorder()
+	IndexHandler(c, "default")(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := recorder.Body.String()
+	if strings.Contains(body, "<script>") {
+		t.Fatal("model output was rendered as HTML")
+	}
+	for _, want := range []string{"Likely cause: app_missing_env", "API_TOKEN must be configured", "qwen/m"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("page lacks %q", want)
+		}
+	}
+}
+
 func TestPaginationAndRequestCancellation(t *testing.T) {
 	reader := &inspectingReader{t: t}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -286,4 +309,3 @@ func TestIndexPrefillsSuggestedMemory(t *testing.T) {
 		t.Fatalf("expected a 48Mi pre-filled limit, body:\n%s", rec.Body.String())
 	}
 }
-

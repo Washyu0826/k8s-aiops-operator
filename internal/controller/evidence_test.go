@@ -31,7 +31,7 @@ func TestEvidenceReadsBoundedCurrentAndPreviousLogs(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(&corev1.EventList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "EventList"}})
 		case strings.HasSuffix(r.URL.Path, "/log"):
-			if r.URL.Query().Get("container") != "app" || r.URL.Query().Get("limitBytes") != "8192" {
+			if r.URL.Query().Get("container") != "app" || r.URL.Query().Get("limitBytes") != "1048576" {
 				t.Error("log request is not bounded/container-specific")
 			}
 			// Flush several chunks to exercise the old single-Read truncation bug.
@@ -54,7 +54,7 @@ func TestEvidenceReadsBoundedCurrentAndPreviousLogs(t *testing.T) {
 	if len(evidence.Warnings) != 0 {
 		t.Fatalf("unexpected collection warnings: %v", evidence.Warnings)
 	}
-	if strings.Count(evidence.Logs, "x") != 2*int(maxLogBytes) {
+	if strings.Count(evidence.Logs, "x") != 2*maxLogBytes {
 		t.Fatalf("incorrect bounded read length: %d", len(evidence.Logs))
 	}
 	mu.Lock()

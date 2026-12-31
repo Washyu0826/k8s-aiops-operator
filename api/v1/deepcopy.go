@@ -41,6 +41,14 @@ func (in *FixSuggestion) DeepCopyInto(out *FixSuggestion) {
 		}
 		out.Status.Approval = &approval
 	}
+	if in.Status.Diagnosis != nil {
+		diagnosis := *in.Status.Diagnosis
+		diagnosis.At = in.Status.Diagnosis.At.DeepCopy()
+		if in.Status.Diagnosis.Quotes != nil {
+			diagnosis.Quotes = append([]string{}, in.Status.Diagnosis.Quotes...)
+		}
+		out.Status.Diagnosis = &diagnosis
+	}
 	if in.Status.Target != nil {
 		target := *in.Status.Target
 		if in.Status.Target.PreviousMemory != nil {

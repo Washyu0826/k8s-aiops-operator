@@ -209,8 +209,12 @@ func TestExecuteProceedsWhenDiagnosedPodWasReplaced(t *testing.T) {
 
 func TestExecuteIsObsoleteWhenDeploymentIsGoneOrReplaced(t *testing.T) {
 	for name, objects := range map[string][]client.Object{
-		"gone":     {},
-		"replaced": {func() client.Object { d := deploymentFixture("default", "web", 1, "registry.invalid/bad:missing"); d.UID = "deploy-2"; return d }()},
+		"gone": {},
+		"replaced": {func() client.Object {
+			d := deploymentFixture("default", "web", 1, "registry.invalid/bad:missing")
+			d.UID = "deploy-2"
+			return d
+		}()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
