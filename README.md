@@ -39,7 +39,7 @@ instead of an ad-hoc `kubectl edit`.
 |---|---|
 | Detection, incidents per workload, evidence collection | Done, run on kind |
 | `fix_image` and `increase_memory` with verification and rollback | Done, run on kind |
-| Correct under crashes, stale caches, concurrent edits and two leaders | Explored in simulation, 134,000 runs; not yet repeated on a cluster. See [how](docs/correctness.md) |
+| Correct under crashes, stale caches, concurrent edits and two leaders | 134,000 runs in simulation, 28 fault cases on a real cluster (kind) in CI. See [how](docs/correctness.md) |
 | Metrics, alerts with runbooks, dashboard, leader failover | Done, run on kind |
 | Review page with incident reports | Done; reading real container output from the page is not yet tried on a cluster |
 | Model explanation of crashes | Built and tested against a stand-in; quality with real models not measured yet |
@@ -150,7 +150,8 @@ The Docker build compiles a Linux binary from source. Both Dockerfiles produce a
 CI runs race-enabled tests, static analysis, and a container build/entry-point check.
 It also explores crashes, stale reads and concurrent writers at every API call, and
 compares the simulated API server used for that with a real one
-([details](docs/correctness.md)). CI does not yet run the operator on a cluster.
+([details](docs/correctness.md)). A second job creates a kind cluster and repeats the
+faults on it.
 
 ## Run in an isolated local cluster
 

@@ -88,13 +88,43 @@ go test ./internal/controller    # one fault at a time
 EXPLORE=all go test ./internal/controller -run 'TestOperator|TestTwoLeaders' -timeout 30m
 ```
 
+### On a real cluster
+
+The simulation decides what the Deployment controller and the kubelet do, so its
+findings were repeated on Kubernetes 1.36 in kind. `e2e/` runs the real binary, with the
+permissions from `rbac.yaml`, behind a small proxy. The proxy can kill the operator
+before or after an exact write, delay a request, fail a read or hold back watch events,
+without any change to the operator. The 28 cases are:
+
+- a crash before and after every write of a repair and of a rollback;
+- somebody else setting an image, scaling, or running `kubectl rollout undo` at the
+  worst moment;
+- a late approval with an up-to-date cache, with a cache that is behind, and with the
+  Deployment controller stopped;
+- a former leader whose change arrives after its successor has finished;
+- a failed read of the Node, a Deployment scaled to zero, and the shipped manifests with
+  the operator's Pod deleted right after the approval.
+
+All 28 pass. The version before the fixes fails 13 of the 27 it was run on; in two of
+those it did nothing wrong and only names the outcome differently. CI repeats this on every push.
+
+```sh
+kind create cluster
+for i in busybox:1.36 busybox:1.37; do docker exec kind-control-plane crictl pull docker.io/library/$i; done
+go test -tags e2e ./e2e -parallel 8
+```
+
 ## What it found
 
-All of these were in code with passing unit tests.
+All of these were in code with passing unit tests. All except the one about two leaders
+were also reproduced on the real cluster.
 
-- **A correct fix was rolled back if the reviewer took more than ten minutes.** By then
-  the broken rollout had exceeded its deadline, and the operator read that old
-  condition as the result of the new change. This needed no fault at all.
+- **A correct fix could be rolled back if the reviewer took longer than the progress
+  deadline**, ten minutes by default. By then the broken rollout had missed it, and the
+  operator could read that old condition as the result of the new change. It needs no
+  fault, only a Deployment controller that is slightly slower than the operator: 6 of 40
+  late approvals on the real cluster were rolled back, and 0 of 40 after the fix. (The
+  deadline was set to 20 seconds for this, with ten repairs running at a time.)
 - A crash right after a rollback was recorded as "not rolled back because the
   Deployment changed". The change it had noticed was its own.
 - An image that somebody set between approval and execution was overwritten.
@@ -110,7 +140,10 @@ All of these were in code with passing unit tests.
 
 - The simulated API server is compared with a real one
   (`TestSimulationMatchesARealAPIServer`), but the simulated Deployment controller and
-  kubelet only follow the Kubernetes source. The fixes have not run on a real cluster yet.
+  kubelet only follow the Kubernetes source. The real cluster covers 28 chosen cases, not
+  every combination, on one node and one Kubernetes version.
+- Applying a change twice while two leaders overlap was seen only in the simulation. The
+  one order tried on the real cluster was already safe before the fixes.
 - If somebody removes the mark while the operator is down, for example with
   `kubectl rollout undo`, the operator cannot tell what it did. It then stops, and the
   record says that the change may have been made.

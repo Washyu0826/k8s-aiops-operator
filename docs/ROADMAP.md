@@ -61,7 +61,7 @@ Status: **core path done** (`fix_image` only); grouping/rollback explicitly defe
   (`TestVerificationFailureDoesNotRollBackAfterAnotherChange`).
 - [x] Crash, lost response, stale cache, concurrent writer and second leader at every
       API call of the repair path: [correctness.md](correctness.md).
-- [ ] The same faults on a real cluster.
+- [x] The same faults on a real cluster, in CI (`e2e/`).
 - [ ] Decide rollback by the Pod template instead of the generation, so that an
       autoscaler does not prevent it.
 
