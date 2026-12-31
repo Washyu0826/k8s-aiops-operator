@@ -1,0 +1,25 @@
+# Only the monitoring namespace may connect to the operator, and only to its
+# metrics. This also closes port 8081 to other Pods: the review API has no login,
+# so anyone who can reach it can approve a change. kubectl port-forward and
+# kubelet probes come from the node and keep working.
+#
+# Needs a network plugin that enforces NetworkPolicy. On ACK that is Terway;
+# Flannel accepts this object and ignores it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ai-operator
+  namespace: default
+spec:
+  podSelector:
+    matchLabels:
+      app: ai-operator
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              # arms-prom on ACK with Managed Service for Prometheus.
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: metrics

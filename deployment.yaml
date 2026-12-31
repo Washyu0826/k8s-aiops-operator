@@ -30,6 +30,7 @@ spec:
             - --namespace=$(POD_NAMESPACE)
             - --http-address=:8081
             - --probe-address=:8082
+            - --metrics-address=:8083
             - --leader-elect=true
           env:
             - name: POD_NAMESPACE
@@ -55,6 +56,8 @@ spec:
               containerPort: 8081
             - name: probes
               containerPort: 8082
+            - name: metrics
+              containerPort: 8083
           readinessProbe:
             httpGet:
               path: /readyz

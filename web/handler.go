@@ -12,6 +12,7 @@ import (
 
 	v1 "ai-operator/api/v1"
 	"ai-operator/internal/memory"
+	"ai-operator/internal/metrics"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -240,6 +241,7 @@ func ApproveHandler(writer client.Client, namespace string) http.HandlerFunc {
 			http.Error(w, "approval could not be recorded", http.StatusServiceUnavailable)
 			return
 		}
+		metrics.Decided(fix, now.Time)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}
 }
@@ -296,6 +298,7 @@ func RejectHandler(writer client.Client, namespace string) http.HandlerFunc {
 			http.Error(w, "rejection could not be recorded", http.StatusServiceUnavailable)
 			return
 		}
+		metrics.Decided(fix, now.Time)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}
 }

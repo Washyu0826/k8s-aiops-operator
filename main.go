@@ -11,6 +11,7 @@ import (
 	"ai-operator/ai"
 	v1 "ai-operator/api/v1"
 	"ai-operator/internal/controller"
+	"ai-operator/internal/metrics"
 	"ai-operator/web"
 
 	corev1 "k8s.io/api/core/v1"
@@ -19,29 +20,31 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
 func main() {
-	var namespace, httpAddress, probeAddress string
+	var namespace, httpAddress, probeAddress, metricsAddress string
 	var leaderElection bool
 	var memorySoak time.Duration
 	flag.StringVar(&namespace, "namespace", "default", "Namespace to observe and store suggestions in")
 	flag.StringVar(&httpAddress, "http-address", "127.0.0.1:8081", "Suggestion API listen address")
 	flag.StringVar(&probeAddress, "probe-address", ":8082", "Health probe listen address")
+	flag.StringVar(&metricsAddress, "metrics-address", "127.0.0.1:8083", "Prometheus metrics listen address; 0 disables it")
 	flag.BoolVar(&leaderElection, "leader-elect", true, "Use a namespace-scoped leader lease")
 	flag.DurationVar(&memorySoak, "memory-soak", 10*time.Minute, "How long a memory increase must run without a new OOMKilled before it is Resolved")
 	logOptions := zap.Options{}
 	logOptions.BindFlags(flag.CommandLine)
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&logOptions)))
-	if err := run(namespace, httpAddress, probeAddress, leaderElection, memorySoak); err != nil {
+	if err := run(namespace, httpAddress, probeAddress, metricsAddress, leaderElection, memorySoak); err != nil {
 		ctrl.Log.Error(err, "operator stopped")
 		os.Exit(1)
 	}
 }
 
-func run(namespace, httpAddress, probeAddress string, leaderElection bool, memorySoak time.Duration) error {
+func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElection bool, memorySoak time.Duration) error {
 	if namespace == "" {
 		return fmt.Errorf("namespace must not be empty")
 	}
@@ -51,7 +54,7 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool, memor
 	}
 	mgr, err := ctrl.NewManager(config, ctrl.Options{
 		Cache:                   cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
-		Metrics:                 metricsserver.Options{BindAddress: "0"},
+		Metrics:                 metricsserver.Options{BindAddress: metricsAddress},
 		HealthProbeBindAddress:  probeAddress,
 		LeaderElection:          leaderElection,
 		LeaderElectionID:        "ai-operator.ai-operator.io",
@@ -101,6 +104,7 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool, memor
 	}
 	if diagnoser != nil {
 		diagnoser.HTTP = &http.Client{Timeout: 15 * time.Second}
+		metrics.InitModel(diagnoser.Provider.Name, diagnoser.Model)
 		diagnosis = "rules+" + diagnoser.Provider.Name + "/" + diagnoser.Model
 		if err := ctrl.NewControllerManagedBy(mgr).
 			Named("fixsuggestion-diagnosis").
@@ -115,6 +119,11 @@ func run(namespace, httpAddress, probeAddress string, leaderElection bool, memor
 			}); err != nil {
 			return err
 		}
+	}
+	if err := ctrlmetrics.Registry.Register(&metrics.StateCollector{
+		Reader: mgr.GetClient(), Namespace: namespace, Elected: mgr.Elected(),
+	}); err != nil {
+		return err
 	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
 		return err

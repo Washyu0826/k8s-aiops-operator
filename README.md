@@ -61,6 +61,9 @@ or Alibaba Cloud Qwen model can explain why a container crashes, but never choos
   `Failed` and leaves the decision to a human. After two failed or rolled-back
   changes on a workload within 24 hours, further approvals fail before any
   mutation.
+- Exports Prometheus metrics for detection delay, human decisions, how approved
+  changes ended and model cost, with tested alerts, a runbook for each, and a Grafana
+  dashboard. See [Monitoring](#monitoring).
 - Uses namespace-scoped RBAC, leader election, health probes, graceful shutdown,
   a non-root container, and a paginated JSON API plus a minimal HTML review page.
 
@@ -82,10 +85,11 @@ flowchart LR
     V -->|timeout / ProgressDeadlineExceeded| FA[Failed]
 ```
 
-`main.go` wires the manager and three controllers: `PodReconciler` (detection),
-`SuggestionReconciler` (Proposed status), and `RemediationReconciler` (Approved →
-Executing → Verifying → terminal). `ai` currently contains only deterministic
-diagnostic rules. `api/v1` defines the CRD types and deep-copy implementations.
+`main.go` wires the manager and its controllers: `PodReconciler` (detection),
+`SuggestionReconciler` (Proposed status), `RemediationReconciler` (Approved →
+Executing → Verifying → terminal) and, when a model is configured,
+`DiagnosisReconciler` (root-cause explanation). `ai` contains the diagnostic rules and
+the model client, and `internal/metrics` the operator's own metrics. `api/v1` defines the CRD types and deep-copy implementations.
 `web` serves the JSON API, the HTML review page, and the approve/reject endpoints.
 
 ## Build and test
@@ -122,8 +126,7 @@ kubectl --context kind-ai-operator-demo get fixsuggestions -w
 ```
 
 The example uses the reserved `.invalid` domain to trigger image pull failure.
-A suggestion should appear with `source: rules`, `phase: Proposed`, and
-`applied: false`. Image pull retries should not create duplicate suggestions for
+A suggestion should appear with `phase: Proposed` and `applied: false`. Image pull retries should not create duplicate suggestions for
 that Pod and container. The original Pod must remain present with the same UID.
 Its failure is intentional and will not be repaired by this release.
 
@@ -192,6 +195,7 @@ if `fix_image` is approved without an image reference.
 | `--namespace` | `default` | The single namespace to observe |
 | `--http-address` | `127.0.0.1:8081` | Suggestion API listen address |
 | `--probe-address` | `:8082` | `/healthz` and `/readyz` |
+| `--metrics-address` | `127.0.0.1:8083` | Prometheus `/metrics`; `0` disables it |
 | `--leader-elect` | `true` | Namespace-scoped coordination lease |
 | `--memory-soak` | `10m` | OOM-free window a memory increase must survive after rollout |
 
@@ -199,6 +203,30 @@ In the Deployment, the namespace comes from the downward API and the HTTP listen
 binds to `:8081` for port forwarding. No AI API key is required.
 For another namespace, update metadata namespaces and the RoleBinding subject
 namespace together. Keep the watched namespace and Role scope aligned.
+
+## Monitoring
+
+![Dashboard during a fault-injection run](docs/dashboard.png)
+
+*Injected faults on a local kind cluster, with a stand-in for the model that was
+switched off halfway through.*
+
+With the Prometheus Operator installed, or Managed Service for Prometheus on Alibaba
+Cloud ACK:
+
+```sh
+kubectl apply -f monitoring/podmonitor.yaml -f monitoring/alerts.yaml
+kubectl apply -f monitoring/networkpolicy.yaml   # set your monitoring namespace first
+```
+
+Import `monitoring/dashboard.json` into Grafana. On ACK, the Prometheus agent
+(`arms-prometheus-*` in `arms-prom`) reads alert rules from the cluster only when it is
+started with `--alert=true`.
+[docs/monitoring.md](docs/monitoring.md) lists the metrics, explains the design and has
+a runbook for every alert.
+
+The NetworkPolicy matters beyond metrics: without it, any Pod in the cluster can reach
+the review API, which has no login, and approve a change.
 
 ## Upgrading the prototype
 
@@ -245,8 +273,8 @@ needs the node and limit preconditions above and a human-chosen value.
 ### Optional root-cause explanation
 
 For most failures Kubernetes status already names the problem. A crash is the
-exception: `CrashLoopBackOff` says that a container keeps exiting, not why. With an
-API key, a separate controller asks a model that one question and writes the
+exception: `CrashLoopBackOff` says that a container keeps exiting, not why, and
+`RunContainerError` that it cannot start. With an API key, a separate controller asks a model that one question and writes the
 answer to `status.diagnosis`:
 
 - The model picks one cause from a fixed list (`app_bad_command`,

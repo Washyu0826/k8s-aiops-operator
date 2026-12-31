@@ -7,6 +7,7 @@ import (
 
 	v1 "ai-operator/api/v1"
 	"ai-operator/internal/memory"
+	"ai-operator/internal/metrics"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -317,7 +318,11 @@ func (r *RemediationReconciler) terminal(ctx context.Context, fix *v1.FixSuggest
 	fix.Status.Phase = phase
 	fix.Status.Message = message
 	fix.Status.CompletedAt = &now
-	return r.Status().Patch(ctx, fix, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+	if err := r.Status().Patch(ctx, fix, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	metrics.RemediationFinished(fix, base.Status.Phase, now.Time)
+	return nil
 }
 
 // recentFailedChanges counts other suggestions for the same workload whose

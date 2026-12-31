@@ -1,0 +1,110 @@
+# Alerts for the operator itself. Each one has a section in docs/monitoring.md
+# that says what it means and what to do.
+#
+# le=~"10(\\.0)?" matches the bucket under Prometheus 2 ("10") and 3 ("10.0").
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ai-operator
+  namespace: default
+  labels:
+    app: ai-operator
+spec:
+  groups:
+    - name: ai-operator
+      rules:
+        # Covers a crashed Pod, a lost lease and a broken scrape alike.
+        - alert: AIOperatorDown
+          expr: absent(leader_election_master_status{name="ai-operator.ai-operator.io"} == 1)
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: No ai-operator replica is leading, so failures are not being detected.
+            runbook: docs/monitoring.md#aioperatordown
+
+        # A blocked worker returns no error and finishes no detection, so neither
+        # of the next two alerts can see it.
+        - alert: AIOperatorWorkerStuck
+          expr: max by (name) (workqueue_longest_running_processor_seconds{name=~"pod-detection|fixsuggestion-.+"}) > 120
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Controller {{ $labels.name }} has been working on one object for {{ $value | humanizeDuration }}."
+            runbook: docs/monitoring.md#aioperatorworkerstuck
+
+        - alert: AIOperatorReconcileErrors
+          expr: |
+            sum by (controller) (rate(controller_runtime_reconcile_errors_total{controller=~"pod-detection|fixsuggestion-.+"}[5m]))
+              /
+            sum by (controller) (rate(controller_runtime_reconcile_total{controller=~"pod-detection|fixsuggestion-.+"}[5m]))
+              > 0.1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value | humanizePercentage }} of {{ $labels.controller }} reconciles are failing."
+            runbook: docs/monitoring.md#aioperatorreconcileerrors
+
+        # Objective: a crash has a suggestion within 10 seconds. The count is
+        # absolute because a handful of incidents makes any ratio jump, and rounded
+        # because increase() extrapolates two events to slightly more than two.
+        - alert: AIOperatorDetectionSlow
+          expr: |
+            round(
+              sum(increase(ai_operator_detection_delay_seconds_count[30m]))
+                -
+              sum(increase(ai_operator_detection_delay_seconds_bucket{le=~"10(\\.0)?"}[30m]))
+            ) >= 3
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value | humanize }} crashes in 30 minutes took longer than 10 seconds to get a suggestion."
+            runbook: docs/monitoring.md#aioperatordetectionslow
+
+        # The operator changed a workload and left it changed.
+        - alert: AIOperatorChangeFailed
+          expr: sum by (action) (increase(ai_operator_remediations_total{outcome="failed"}[15m])) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "An approved {{ $labels.action }} change failed and was not rolled back; the workload needs a human."
+            runbook: docs/monitoring.md#aioperatorchangefailed
+
+        - alert: AIOperatorChangeRolledBack
+          expr: sum by (action) (increase(ai_operator_remediations_total{outcome="rolled_back"}[15m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "An approved {{ $labels.action }} change did not work and was rolled back; the original failure is still there."
+            runbook: docs/monitoring.md#aioperatorchangerolledback
+
+        # Verifying takes at most the 3-minute rollout deadline plus --memory-soak
+        # (10 minutes by default). Raise 1200 together with that flag.
+        - alert: AIOperatorRemediationStuck
+          expr: |
+            time() - ai_operator_oldest_suggestion_timestamp_seconds{phase=~"Approved|Executing"} > 120
+              or
+            time() - ai_operator_oldest_suggestion_timestamp_seconds{phase="Verifying"} > 1200
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "An approved {{ $labels.action }} change has been in {{ $labels.phase }} for {{ $value | humanizeDuration }}."
+            runbook: docs/monitoring.md#aioperatorremediationstuck
+
+        # Info: suggestions still open and fixes still run without the model.
+        - alert: AIOperatorModelFailing
+          expr: |
+            sum by (provider, model) (increase(ai_operator_diagnoses_total{outcome=~"Failed|Rejected"}[30m]))
+              /
+            sum by (provider, model) (increase(ai_operator_diagnoses_total{outcome!="Skipped"}[30m]))
+              > 0.5
+            and
+            sum by (provider, model) (increase(ai_operator_diagnoses_total{outcome!="Skipped"}[30m])) >= 4
+          labels:
+            severity: info
+          annotations:
+            summary: "{{ $value | humanizePercentage }} of root-cause calls to {{ $labels.provider }}/{{ $labels.model }} give no usable answer."
+            runbook: docs/monitoring.md#aioperatormodelfailing

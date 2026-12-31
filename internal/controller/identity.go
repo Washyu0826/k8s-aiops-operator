@@ -44,7 +44,7 @@ func FailureFamily(reason string) string {
 		return "oom"
 	case "CrashLoopBackOff", "Error":
 		return "crash"
-	case "CreateContainerConfigError", "CreateContainerError", "RunContainerError":
+	case "CreateContainerConfigError", "CreateContainerError", "RunContainerError", "StartError", "ContainerCannotRun":
 		return "config"
 	case "Unschedulable":
 		return "scheduling"

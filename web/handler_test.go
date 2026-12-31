@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 func TestSuggestionsAreScopedAndReadOnly(t *testing.T) {
@@ -170,6 +171,40 @@ func TestRejectMovesProposedToRejected(t *testing.T) {
 	}
 	if got.Status.Phase != v1.PhaseRejected || got.Status.RejectedReason != "needs more investigation" || got.Status.CompletedAt == nil {
 		t.Fatalf("unexpected status after rejection: %+v", got.Status)
+	}
+}
+
+func TestOnlyRecordedDecisionsAreCounted(t *testing.T) {
+	count := func(decision string) float64 {
+		t.Helper()
+		families, err := ctrlmetrics.Registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			for _, m := range family.Metric {
+				if family.GetName() == "ai_operator_decisions_total" && m.Label[0].GetValue() == "fix_image" && m.Label[1].GetValue() == decision {
+					return m.Counter.GetValue()
+				}
+			}
+		}
+		t.Fatalf("no series for %s", decision)
+		return 0
+	}
+	post := func(handler http.HandlerFunc, form url.Values) {
+		req := withPathValue(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode())), "name", "fix-1")
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		handler(httptest.NewRecorder(), req)
+	}
+	approved, rejected := count("approved"), count("rejected")
+	c := writerClient(t, proposedSuggestion("fix_image"))
+	post(ApproveHandler(c, "default"), url.Values{})
+	post(ApproveHandler(c, "default"), url.Values{"image": {"registry.example/good:v1"}})
+	post(ApproveHandler(c, "default"), url.Values{"image": {"registry.example/good:v1"}})
+	post(RejectHandler(c, "default"), url.Values{})
+	post(RejectHandler(writerClient(t, proposedSuggestion("fix_image")), "default"), url.Values{})
+	if a, r := count("approved")-approved, count("rejected")-rejected; a != 1 || r != 1 {
+		t.Fatalf("expected one approval and one rejection, counted %v and %v", a, r)
 	}
 }
 

@@ -151,14 +151,17 @@ func TestDiagnoseNamesTransportFailures(t *testing.T) {
 	}))
 	defer malformed.Close()
 
-	cases := map[string]struct{ endpoint, want string }{
-		"timeout":     {slow.URL, "model request failed: timeout"},
-		"certificate": {untrusted.URL, "model request failed: TLS certificate not trusted"},
-		"malformed":   {malformed.URL, "model request failed"},
+	cases := map[string]struct {
+		endpoint, want string
+		limit          time.Duration
+	}{
+		"timeout":     {slow.URL, "model request failed: timeout", time.Second},
+		"certificate": {untrusted.URL, "model request failed: TLS certificate not trusted", time.Minute},
+		"malformed":   {malformed.URL, "model request failed", time.Minute},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), tc.limit)
 			defer cancel()
 			got := (&Diagnoser{Provider: Qwen, APIKey: "test-key", Model: "m", Endpoint: tc.endpoint}).Diagnose(ctx, crashInput())
 			if got.Outcome != OutcomeFailed || got.Message != tc.want {

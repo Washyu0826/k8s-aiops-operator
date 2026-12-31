@@ -6,6 +6,7 @@ import (
 
 	"ai-operator/ai"
 	v1 "ai-operator/api/v1"
+	"ai-operator/internal/metrics"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,8 +25,8 @@ type RootCauseModel interface {
 	Diagnose(context.Context, ai.Input) ai.Diagnosis
 }
 
-// DiagnosisReconciler adds a model's explanation to crash suggestions, the one
-// family whose Kubernetes status never says what went wrong. It writes only
+// DiagnosisReconciler adds a model's explanation to containers that crash or
+// cannot be started, where the failure code does not say why. It writes only
 // status.diagnosis, which no other controller reads.
 type DiagnosisReconciler struct {
 	client.Client
@@ -65,6 +66,8 @@ func (r *DiagnosisReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// Counted before the patch: the call was made and paid for either way.
+	metrics.Diagnosed(r.Provider, r.ModelName, result)
 	base := fix.DeepCopy()
 	previous := fix.Status.Diagnosis
 	if previous == nil {
@@ -97,7 +100,8 @@ func (r *DiagnosisReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 func wantsDiagnosis(fix *v1.FixSuggestion) bool {
 	return fix.DeletionTimestamp.IsZero() && fix.Labels[ManagedByLabel] == ManagedByValue &&
-		fix.Status.Phase == v1.PhaseProposed && fix.Spec.FailureFamily == "crash" &&
+		fix.Status.Phase == v1.PhaseProposed &&
+		(fix.Spec.FailureFamily == "crash" || fix.Spec.FailureReason == "RunContainerError") &&
 		fix.Spec.ContainerName != "" && !fix.Status.Diagnosis.Final()
 }
 

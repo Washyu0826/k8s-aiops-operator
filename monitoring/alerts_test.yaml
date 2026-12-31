@@ -1,0 +1,196 @@
+# promtool test rules monitoring/alerts_test.yaml
+# rules.yaml is the .spec of alerts.yaml; promtool does not read the CRD form.
+rule_files:
+  - rules.yaml
+evaluation_interval: 30s
+tests:
+  - name: a leader keeps AIOperatorDown quiet, a standby alone does not
+    interval: 30s
+    input_series:
+      - series: leader_election_master_status{name="ai-operator.ai-operator.io", pod="a"}
+        values: 1x10 0x20
+      - series: leader_election_master_status{name="ai-operator.ai-operator.io", pod="b"}
+        values: 0x30
+      # Another operator in the same cluster must not hide the outage.
+      - series: leader_election_master_status{name="other"}
+        values: 1x30
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AIOperatorDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: AIOperatorDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: No ai-operator replica is leading, so failures are not being detected.
+              runbook: docs/monitoring.md#aioperatordown
+
+  - name: the first rollback after a start fires, and only for its action
+    interval: 30s
+    input_series:
+      - series: ai_operator_remediations_total{action="fix_image", outcome="rolled_back"}
+        values: 0x4 1x60
+      - series: ai_operator_remediations_total{action="increase_memory", outcome="rolled_back"}
+        values: 0x64
+      - series: ai_operator_remediations_total{action="fix_image", outcome="failed"}
+        values: 0x64
+      - series: ai_operator_remediations_total{action="fix_image", outcome="refused"}
+        values: 0x4 1x60
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AIOperatorChangeRolledBack
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              action: fix_image
+            exp_annotations:
+              summary: An approved fix_image change did not work and was rolled back; the original failure is still there.
+              runbook: docs/monitoring.md#aioperatorchangerolledback
+      - eval_time: 4m
+        alertname: AIOperatorChangeFailed
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: AIOperatorChangeRolledBack
+        exp_alerts: []
+
+  - name: a change left in place is critical
+    interval: 30s
+    input_series:
+      - series: ai_operator_remediations_total{action="increase_memory", outcome="failed"}
+        values: 0x4 1x20
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AIOperatorChangeFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              action: increase_memory
+            exp_annotations:
+              summary: An approved increase_memory change failed and was not rolled back; the workload needs a human.
+              runbook: docs/monitoring.md#aioperatorchangefailed
+
+  - name: three slow detections fire with either spelling of the bucket
+    interval: 30s
+    input_series:
+      - series: ai_operator_detection_delay_seconds_count{family="crash"}
+        values: 0x4 20x60
+      - series: ai_operator_detection_delay_seconds_bucket{family="crash", le="10"}
+        values: 0x4 16x60
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AIOperatorDetectionSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 4 crashes in 30 minutes took longer than 10 seconds to get a suggestion.
+              runbook: docs/monitoring.md#aioperatordetectionslow
+  # Scrapes that do not line up with the evaluation make increase() return 2.1.
+  - name: two slow detections are not three
+    interval: 40s
+    input_series:
+      - series: ai_operator_detection_delay_seconds_count{family="crash"}
+        values: 0x4 2x60
+      - series: ai_operator_detection_delay_seconds_bucket{family="crash", le="10"}
+        values: 0x64
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AIOperatorDetectionSlow
+        exp_alerts: []
+  - name: fast detections stay quiet
+    interval: 30s
+    input_series:
+      - series: ai_operator_detection_delay_seconds_count{family="crash"}
+        values: 0x4 20x60
+      - series: ai_operator_detection_delay_seconds_bucket{family="crash", le="10.0"}
+        values: 0x4 20x60
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AIOperatorDetectionSlow
+        exp_alerts: []
+
+  - name: a normal memory change is not stuck, a forgotten approval is
+    interval: 30s
+    input_series:
+      - series: ai_operator_oldest_suggestion_timestamp_seconds{phase="Verifying", action="increase_memory"}
+        values: 0x60
+      - series: ai_operator_oldest_suggestion_timestamp_seconds{phase="Approved", action="fix_image"}
+        values: 600x60
+      # Waiting for a human is not the operator's fault.
+      - series: ai_operator_oldest_suggestion_timestamp_seconds{phase="Proposed", action="fix_image"}
+        values: 0x60
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: AIOperatorRemediationStuck
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: AIOperatorRemediationStuck
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              phase: Approved
+              action: fix_image
+            exp_annotations:
+              summary: An approved fix_image change has been in Approved for 4m 0s.
+              runbook: docs/monitoring.md#aioperatorremediationstuck
+
+  - name: a blocked worker and failing reconciles
+    interval: 30s
+    input_series:
+      - series: workqueue_longest_running_processor_seconds{name="pod-detection", controller="pod-detection"}
+        values: 0+30x40
+      - series: controller_runtime_reconcile_errors_total{controller="fixsuggestion-status"}
+        values: 0+1x60
+      - series: controller_runtime_reconcile_total{controller="fixsuggestion-status", result="error"}
+        values: 0+1x60
+      - series: controller_runtime_reconcile_total{controller="fixsuggestion-status", result="success"}
+        values: 0+3x60
+      - series: controller_runtime_reconcile_errors_total{controller="someone-elses"}
+        values: 0+1x60
+      - series: controller_runtime_reconcile_total{controller="someone-elses", result="error"}
+        values: 0+1x60
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AIOperatorWorkerStuck
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              name: pod-detection
+            exp_annotations:
+              summary: Controller pod-detection has been working on one object for 5m 0s.
+              runbook: docs/monitoring.md#aioperatorworkerstuck
+      - eval_time: 15m
+        alertname: AIOperatorReconcileErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              controller: fixsuggestion-status
+            exp_annotations:
+              summary: 25% of fixsuggestion-status reconciles are failing.
+              runbook: docs/monitoring.md#aioperatorreconcileerrors
+
+  - name: skipped diagnoses do not count as model calls
+    interval: 30s
+    input_series:
+      - series: ai_operator_diagnoses_total{provider="qwen", model="m", outcome="Failed"}
+        values: 0x4 5x60
+      - series: ai_operator_diagnoses_total{provider="qwen", model="m", outcome="Answered"}
+        values: 0x64
+      - series: ai_operator_diagnoses_total{provider="qwen", model="m", outcome="Skipped"}
+        values: 0x4 50x60
+      # Two failures are not enough to call a provider broken.
+      - series: ai_operator_diagnoses_total{provider="zhipu", model="m", outcome="Failed"}
+        values: 0x4 2x60
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AIOperatorModelFailing
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              provider: qwen
+              model: m
+            exp_annotations:
+              summary: 100% of root-cause calls to qwen/m give no usable answer.
+              runbook: docs/monitoring.md#aioperatormodelfailing

@@ -232,3 +232,40 @@ func TestPodWaitsForItsReplicaSetToBeObserved(t *testing.T) {
 		t.Fatalf("requeue=%v suggestions=%d, want a retry and no partial incident", result.RequeueAfter, len(suggestions(t, c)))
 	}
 }
+
+// A command that does not exist: the kubelet shows RunContainerError, then
+// CrashLoopBackOff over a StartError termination, for one and the same fault.
+func TestContainerThatCannotStartIsOneIncident(t *testing.T) {
+	started := metav1.NewTime(time.Now().Add(-15 * time.Second))
+	startError := &corev1.ContainerStateTerminated{ExitCode: 128, Reason: "StartError", FinishedAt: started}
+	pod := deploymentPod("web-pod", "pod-1", "web-rs", "rev-1", waiting("RunContainerError"))
+	c := testClient(t, deploymentFixture("default", "web", 1, "app:v1"), replicaSetFixture("default", "web-rs", "web", "deploy-1"), pod)
+	r := &PodReconciler{Client: c, Collector: &countingCollector{}}
+	crash := map[string]string{"family": "crash"}
+	before, _ := metric(t, "ai_operator_detection_delay_seconds", crash)
+
+	for _, status := range []corev1.ContainerStatus{
+		{State: waiting("RunContainerError")},
+		{State: corev1.ContainerState{Terminated: startError}},
+		{State: waiting("CrashLoopBackOff"), LastTerminationState: corev1.ContainerState{Terminated: startError}},
+	} {
+		status.Name = pod.Status.ContainerStatuses[0].Name
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{status}
+		if err := c.Status().Update(context.Background(), pod); err != nil {
+			t.Fatal(err)
+		}
+		reconcilePod(t, r, pod)
+	}
+	got := suggestions(t, c)
+	if len(got) != 1 || got[0].Spec.FailureReason != "RunContainerError" || got[0].Spec.FailureFamily != "config" {
+		t.Fatalf("expected one config incident, got %+v", got)
+	}
+	if after, _ := metric(t, "ai_operator_detection_delay_seconds", crash); after != before {
+		t.Error("the kubelet's backoff was recorded as a slow detection")
+	}
+	fix := &got[0]
+	fix.Status.Phase = v1.PhaseProposed
+	if !wantsDiagnosis(fix) {
+		t.Error("the model must be asked why the container cannot start")
+	}
+}

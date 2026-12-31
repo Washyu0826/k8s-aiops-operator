@@ -19,6 +19,11 @@ jobs:
         run: go test -race -coverprofile=coverage.out ./...
       - name: Static analysis
         run: go vet ./...
+      - name: Alert rules
+        run: |
+          yq '.spec' monitoring/alerts.yaml > monitoring/rules.yaml
+          docker run --rm --entrypoint promtool -v "$PWD/monitoring:/rules" -w /rules \
+            prom/prometheus:v3.17.0 test rules alerts_test.yaml
       - name: Build container from source
         run: docker build -t ai-operator:ci .
       - name: Verify container entry point

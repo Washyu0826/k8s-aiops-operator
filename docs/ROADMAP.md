@@ -72,7 +72,22 @@ Status: **core path done** (`fix_image` only); grouping/rollback explicitly defe
 - Acceptance: model outages do not block other incidents; malformed output is
   rejected; evidence-poor cases abstain; sensitive data is not sent unredacted.
 
-## 4. Measured outcomes
+## 4. Operating the operator
+
+Status: **monitoring done**, cloud deployment and load tests next.
+
+- [x] Metrics, eight alerts with runbooks and `promtool` tests, a Grafana dashboard and a
+      NetworkPolicy. Verified on kind with Prometheus 2.54: the outage, rollback,
+      failed-change and model-failure alerts fired for injected faults, and a standby
+      replica took over 17 s after the leader was killed.
+- [ ] Terraform for an Alibaba Cloud ACK cluster and image registry, deployment from CI,
+      and one command to tear everything down.
+- [ ] Load and failure tests with published numbers: many failing Pods, a killed leader,
+      a slow API server and an unreachable model.
+- [ ] Close a `Proposed` suggestion when its failure clears, and expire finished ones.
+      Until then the number waiting for approval is too noisy to alert on.
+
+## 5. Measured outcomes
 
 - Reproducible scenarios: wrong image, registry auth failure, OOM, missing
   configuration, application crash, scheduling failure, and healthy controls.

@@ -4,3 +4,4 @@
 /coverage*
 *.test
 *.out
+/monitoring/rules.yaml

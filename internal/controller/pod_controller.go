@@ -9,6 +9,7 @@ import (
 
 	"ai-operator/ai"
 	v1 "ai-operator/api/v1"
+	"ai-operator/internal/metrics"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -159,10 +160,43 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 	}
 	// The name is derived from fingerprint and sequence, so a create racing a
 	// stale cache fails with AlreadyExists instead of duplicating the incident.
-	if err := r.Create(ctx, fix); err != nil && !apierrors.IsAlreadyExists(err) {
+	if err := r.Create(ctx, fix); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
 		return err
 	}
+	var failedAt time.Time
+	if latest == nil && (family == "crash" || family == "oom") {
+		failedAt = terminatedAt(pod, failure.Container)
+	}
+	metrics.IncidentOpened(fix, failedAt, r.now())
 	return nil
+}
+
+// terminatedAt is when the container last exited, or zero if it never did.
+func terminatedAt(pod *corev1.Pod, container string) time.Time {
+	statuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
+	for _, status := range append(statuses, pod.Status.ContainerStatuses...) {
+		if status.Name != container {
+			continue
+		}
+		for _, terminated := range []*corev1.ContainerStateTerminated{status.State.Terminated, status.LastTerminationState.Terminated} {
+			if terminated != nil {
+				return terminated.FinishedAt.Time
+			}
+		}
+	}
+	return time.Time{}
+}
+
+// neverStarted recognizes the termination recorded for a container whose
+// process could not be started, e.g. because the command does not exist. The
+// kubelet first shows it as RunContainerError and then as CrashLoopBackOff,
+// although nothing ever ran and crashed. containerd reports StartError,
+// cri-dockerd ContainerCannotRun.
+func neverStarted(terminationReason string) bool {
+	return terminationReason == "StartError" || terminationReason == "ContainerCannotRun"
 }
 
 func DetectFailures(pod *corev1.Pod) []Failure {
@@ -178,14 +212,22 @@ func DetectFailures(pod *corev1.Pod) []Failure {
 			case "CrashLoopBackOff", "CreateContainerConfigError", "CreateContainerError", "RunContainerError":
 				reason = waiting.Reason
 			}
-			if reason == "CrashLoopBackOff" && status.LastTerminationState.Terminated != nil && status.LastTerminationState.Terminated.Reason == "OOMKilled" {
-				reason = "OOMKilled"
+			if last := status.LastTerminationState.Terminated; reason == "CrashLoopBackOff" && last != nil {
+				switch {
+				case last.Reason == "OOMKilled":
+					reason = "OOMKilled"
+				case neverStarted(last.Reason):
+					reason = "RunContainerError"
+				}
 			}
 		}
 		if terminated := status.State.Terminated; terminated != nil && (terminated.ExitCode != 0 || terminated.Reason == "OOMKilled") {
 			reason = terminated.Reason
-			if reason == "" {
+			switch {
+			case reason == "":
 				reason = fmt.Sprintf("ExitCode%d", terminated.ExitCode)
+			case neverStarted(reason):
+				reason = "RunContainerError"
 			}
 		}
 		if reason != "" {

@@ -1,0 +1,17 @@
+# Scrape configuration for the Prometheus Operator, which Alibaba Cloud Managed
+# Service for Prometheus also understands on ACK. A PodMonitor is enough: the
+# metrics port has no other consumer, so it needs no Service.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ai-operator
+  namespace: default
+  labels:
+    app: ai-operator
+spec:
+  selector:
+    matchLabels:
+      app: ai-operator
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 15s
