@@ -39,6 +39,7 @@ instead of an ad-hoc `kubectl edit`.
 |---|---|
 | Detection, incidents per workload, evidence collection | Done, run on kind |
 | `fix_image` and `increase_memory` with verification and rollback | Done, run on kind |
+| Correct under crashes, stale caches, concurrent edits and two leaders | Explored in simulation, 134,000 runs; not yet repeated on a cluster. See [how](docs/correctness.md) |
 | Metrics, alerts with runbooks, dashboard, leader failover | Done, run on kind |
 | Review page with incident reports | Done; reading real container output from the page is not yet tried on a cluster |
 | Model explanation of crashes | Built and tested against a stand-in; quality with real models not measured yet |
@@ -69,12 +70,14 @@ instead of an ad-hoc `kubectl edit`.
   can recover even if the original Pod has disappeared.
 - Persists a fault-handling state machine per suggestion (`Proposed` → `Approved`/
   `Rejected` → `Executing` → `Verifying` → `Resolved`/`RolledBack`/`Failed`, plus `Obsolete` when
-  the workload itself is gone) that survives an
-  operator restart: it resumes from live cluster state instead of in-memory state.
+  the workload is gone or someone else replaced the approved value) that survives an
+  operator restart at any point. Each change to a Deployment carries a mark naming the
+  suggestion, so after a restart the operator knows whether the change was made and by
+  whom. See [Staying correct when things fail](docs/correctness.md).
 - Supports two controlled remediation actions end to end, `fix_image` and
   `increase_memory`. A human reviews the evidence in the web UI and supplies the
-  exact image reference or memory limit to apply; the operator re-checks that the Deployment is the same object (UID) and
-  that a Pod of it still shows the diagnosed failure (currently, or as a
+  exact image reference or memory limit to apply; the operator re-checks that the Deployment is the same object (UID)
+  and still has the Pod template that failed, and that a Pod of it still shows the diagnosed failure (currently, or as a
   termination in the last 10 minutes that the container restarted from, so a
   crash-looping container is not mistaken for a recovered one while it is
   briefly running), patches only that container,
@@ -145,7 +148,9 @@ docker build -t ai-operator:dev .
 
 The Docker build compiles a Linux binary from source. Both Dockerfiles produce a non-root scratch image with CA certificates.
 CI runs race-enabled tests, static analysis, and a container build/entry-point check.
-CI does not yet run a Kubernetes cluster integration test.
+It also explores crashes, stale reads and concurrent writers at every API call, and
+compares the simulated API server used for that with a real one
+([details](docs/correctness.md)). CI does not yet run the operator on a cluster.
 
 ## Run in an isolated local cluster
 
@@ -303,8 +308,9 @@ Executors only patch Deployments; StatefulSets, DaemonSets, and bare Pods are
 refused, not guessed at. Each suggestion gets one execution attempt and is never
 retried automatically. A rollback is not itself verified beyond the API accepting
 it. After a rollback, the follow-up suggestion for the abandoned revision stays
-`Proposed`; approving it fails safely because the live limit or image no longer
-matches its baseline. A memory limit that comes from a LimitRange default rather
+`Proposed`; approving it fails safely because the Deployment is no longer on that
+revision. Any other change to the Deployment after the approved one prevents a
+rollback, including an autoscaler changing the replica count. A memory limit that comes from a LimitRange default rather
 than the template is not patched.
 
 The rules consume structured status. They record only whether logs and events were

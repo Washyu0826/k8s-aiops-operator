@@ -16,7 +16,15 @@ jobs:
       - name: Formatting
         run: test -z "$(gofmt -l .)"
       - name: Unit and controller tests
-        run: go test -race -coverprofile=coverage.out ./...
+        run: go test -race -short -coverprofile=coverage.out ./...
+      - name: Faults at every API call
+        run: go test ./internal/controller -run 'TestOperator|TestTwoLeaders' -timeout 30m
+        env:
+          EXPLORE: all
+      - name: Simulation against a real API server
+        run: |
+          assets=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.24 use 1.32.0 -p path)
+          KUBEBUILDER_ASSETS="$assets" go test ./internal/controller -run TestSimulationMatchesARealAPIServer -v
       - name: Static analysis
         run: go vet ./...
       - name: Alert rules

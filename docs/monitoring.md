@@ -38,7 +38,8 @@ controller-runtime adds reconcile, work queue, API client and leader election me
 
 Remediation outcomes: `resolved`, `rolled_back`, `failed` (changed and left that
 way), `refused` (a safety check stopped it before any change), `not_needed` (the
-failure had already cleared) and `obsolete` (the workload is gone).
+failure had already cleared) and `obsolete` (the workload is gone, or someone else
+replaced the approved value before it was verified).
 
 Design choices:
 

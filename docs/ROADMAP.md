@@ -59,6 +59,11 @@ Status: **core path done** (`fix_image` only); grouping/rollback explicitly defe
   (`TestVerificationFailureRollsBackUnchangedDeployment`); rollback only runs
   against the expected revision
   (`TestVerificationFailureDoesNotRollBackAfterAnotherChange`).
+- [x] Crash, lost response, stale cache, concurrent writer and second leader at every
+      API call of the repair path: [correctness.md](correctness.md).
+- [ ] The same faults on a real cluster.
+- [ ] Decide rollback by the Pod template instead of the generation, so that an
+      autoscaler does not prevent it.
 
 ## 3. Evidence-based AI assistance
 
