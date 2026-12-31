@@ -67,8 +67,9 @@ Status: **core path done** (`fix_image` only); grouping/rollback explicitly defe
   redaction, deadlines, cancellation, bounded retries, and a cost budget.
 - Treat logs/runbooks as untrusted evidence. Validate proposed actions against
   policy; never execute generated shell commands.
-- Add a review workbench with incident timeline, evidence, proposed diff,
-  approve/reject commands, and post-change results.
+- [x] Review workbench with incident timeline, evidence linked to the live output, the
+      proposed change, approve/reject, post-change results and a report per incident.
+- [ ] Login for the review page (TokenReview and SubjectAccessReview).
 - Acceptance: model outages do not block other incidents; malformed output is
   rejected; evidence-poor cases abstain; sensitive data is not sent unredacted.
 

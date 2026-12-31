@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html/template"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -17,7 +15,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -62,113 +59,6 @@ func ListSuggestionsHandler(reader client.Reader, namespace string) http.Handler
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(SuggestionPage{Items: list.Items, Continue: list.Continue})
-	}
-}
-
-// indexTemplate renders a minimal review workbench: evidence, phase, and an
-// approve/reject form for suggestions still awaiting a human decision. It is
-// intentionally dependency-free (no JS framework) so it also works over a
-// plain kubectl port-forward.
-var indexTemplate = template.Must(template.New("index").Funcs(template.FuncMap{
-	"suggestedMemory": func(m *v1.MemoryResources) string {
-		if m == nil {
-			return ""
-		}
-		limit, err := resource.ParseQuantity(m.Limit)
-		if err != nil {
-			return ""
-		}
-		suggested := memory.Suggested(limit)
-		return suggested.String()
-	},
-}).Parse(`<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>ai-operator suggestions</title>
-<style>
-body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border: 1px solid #ccc; padding: 6px 10px; text-align: left; vertical-align: top; }
-tr.phase-Failed { background: #fdecea; }
-tr.phase-Resolved { background: #eaf7ea; }
-tr.phase-Verifying, tr.phase-Executing { background: #fff8e1; }
-tr.phase-Rejected, tr.phase-Obsolete { background: #f0f0f0; color: #777; }
-tr.phase-RolledBack { background: #fdf3e1; }
-.warn { color: #a61b1b; }
-form { margin: 0 0 4px 0; }
-input[type=text] { width: 15rem; }
-small { color: #666; }
-</style>
-</head>
-<body>
-<h1>Fix suggestions &mdash; namespace {{.Namespace}}</h1>
-<p>Read-only diagnosis until a human approves an action. Approving records the exact parameter (e.g. image) the operator is authorized to apply.</p>
-<table>
-<tr><th>Workload / Container</th><th>Diagnosis</th><th>Phase</th><th>Status message</th><th>Evidence</th><th>Decision</th></tr>
-{{range .Items}}
-<tr class="phase-{{.Status.Phase}}">
-  <td>{{if .Spec.Workload.Kind}}{{.Spec.Workload.Kind}}/{{.Spec.Workload.Name}}{{else}}{{.Spec.PodName}}{{end}}<br>
-    <small>{{.Spec.ContainerName}}{{if .Status.Occurrences}} &middot; {{.Status.Occurrences}} Pod(s){{end}}</small>
-    {{if .Spec.CausedBy}}<br><small class="warn">Follows approved change {{.Spec.CausedBy}}: the previous fix did not work.</small>{{end}}
-    {{if .Status.AffectedPods}}<details><summary><small>affected Pods</small></summary><ul>{{range .Status.AffectedPods}}<li>{{.Name}} &middot; {{.Restarts}} restart(s)</li>{{end}}</ul></details>{{end}}</td>
-  <td>{{.Spec.Problem}}<br><small>{{.Spec.Reason}} &middot; action: {{.Spec.Action}}</small>
-    {{with .Status.Diagnosis}}{{if .RootCause}}<br><strong>Likely cause: {{.RootCause}}</strong> &mdash; {{.Summary}}
-      <ul>{{range .Quotes}}<li><code>{{.}}</code></li>{{end}}</ul>
-      <small>Next check: {{.NextCheck}}<br>Explained by {{.Provider}}/{{.Model}}. The quotes were found in the Pod's output; the conclusion is the model's.</small>
-    {{else}}<br><small>No model explanation ({{.Outcome}}): {{.Message}}</small>{{end}}{{end}}</td>
-  <td>{{if .Status.Phase}}{{.Status.Phase}}{{else}}Detected{{end}}</td>
-  <td>{{.Status.Message}}</td>
-  <td><details><summary>{{len .Spec.Evidence}} item(s)</summary><ul>{{range .Spec.Evidence}}<li>{{.}}</li>{{end}}</ul></details></td>
-  <td>
-  {{if eq .Status.Phase "Proposed"}}
-    <form method="post" action="/suggestions/{{.Name}}/approve">
-      {{if eq .Spec.Action "fix_image"}}<input type="text" name="image" placeholder="verified image reference" required>{{end}}
-      {{if and (eq .Spec.Action "increase_memory") .Spec.Memory}}<input type="text" name="memoryLimit" value="{{suggestedMemory .Spec.Memory}}" required>
-        <br><small>current limit {{.Spec.Memory.Limit}}; allowed 1.25x&ndash;2x; the request scales with it</small><br>{{end}}
-      <input type="text" name="approvedBy" placeholder="your name">
-      <button type="submit">Approve</button>
-    </form>
-    <form method="post" action="/suggestions/{{.Name}}/reject">
-      <input type="text" name="reason" placeholder="reason (optional)">
-      <button type="submit">Reject</button>
-    </form>
-  {{else}}
-    <em>&mdash;</em>
-  {{end}}
-  </td>
-</tr>
-{{else}}
-<tr><td colspan="6">No suggestions yet.</td></tr>
-{{end}}
-</table>
-</body>
-</html>`))
-
-func IndexHandler(reader client.Reader, namespace string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		list := &v1.FixSuggestionList{}
-		if err := reader.List(ctx, list, client.InNamespace(namespace), client.Limit(200)); err != nil {
-			http.Error(w, "suggestions are temporarily unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		sort.Slice(list.Items, func(i, j int) bool {
-			return list.Items[i].CreationTimestamp.After(list.Items[j].CreationTimestamp.Time)
-		})
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		data := struct {
-			Namespace string
-			Items     []v1.FixSuggestion
-		}{Namespace: namespace, Items: list.Items}
-		_ = indexTemplate.Execute(w, data)
 	}
 }
 
@@ -242,7 +132,7 @@ func ApproveHandler(writer client.Client, namespace string) http.HandlerFunc {
 			return
 		}
 		metrics.Decided(fix, now.Time)
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, "/incidents/"+fix.Name, http.StatusSeeOther)
 	}
 }
 
@@ -299,7 +189,7 @@ func RejectHandler(writer client.Client, namespace string) http.HandlerFunc {
 			return
 		}
 		metrics.Decided(fix, now.Time)
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, "/incidents/"+fix.Name, http.StatusSeeOther)
 	}
 }
 

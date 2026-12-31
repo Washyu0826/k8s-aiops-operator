@@ -65,7 +65,7 @@ or Alibaba Cloud Qwen model can explain why a container crashes, but never choos
   changes ended and model cost, with tested alerts, a runbook for each, and a Grafana
   dashboard. See [Monitoring](#monitoring).
 - Uses namespace-scoped RBAC, leader election, health probes, graceful shutdown,
-  a non-root container, and a paginated JSON API plus a minimal HTML review page.
+  a non-root container, and a paginated JSON API plus a [review page](#review-page).
 
 ## Architecture
 
@@ -90,7 +90,7 @@ flowchart LR
 Executing → Verifying → terminal) and, when a model is configured,
 `DiagnosisReconciler` (root-cause explanation). `ai` contains the diagnostic rules and
 the model client, and `internal/metrics` the operator's own metrics. `api/v1` defines the CRD types and deep-copy implementations.
-`web` serves the JSON API, the HTML review page, and the approve/reject endpoints.
+`web` serves the JSON API, the review page with its reports, and the approve/reject endpoints.
 
 ## Build and test
 
@@ -183,7 +183,7 @@ For another page, pass the URL-encoded token as `?continue=...`. An expired toke
 returns HTTP 410; restart from the first page. Requests for another namespace are
 rejected. Other HTTP methods return 405. This replaces the prototype's bare array.
 
-`GET /` renders the HTML review page. `POST /suggestions/{name}/approve` (form
+`GET /` and `GET /incidents/{name}` render the review page. `POST /suggestions/{name}/approve` (form
 fields `image`, `approvedBy`) moves a `Proposed` suggestion to `Approved`;
 `POST /suggestions/{name}/reject` (form field `reason`) moves it to the terminal
 `Rejected` phase. Both return 409 if the suggestion is no longer `Proposed`
@@ -203,6 +203,32 @@ In the Deployment, the namespace comes from the downward API and the HTTP listen
 binds to `:8081` for port forwarding. No AI API key is required.
 For another namespace, update metadata namespaces and the RoleBinding subject
 namespace together. Keep the watched namespace and Role scope aligned.
+
+## Review page
+
+![Review page](docs/review-page.png)
+
+*Sample data from `go run ./web/demo`, which needs no cluster.*
+
+- **One line per incident, whoever must act first.** Detection, explanation, decision,
+  change and check are shown with their times, and the page follows the operator without
+  a reload.
+- **Every conclusion leads to its evidence.** Clicking a line the model quoted opens the
+  container's output at that line. The output is read live, redacted and not stored; when
+  the Pod is gone or the read fails, the page says so instead of showing an empty log.
+- **An approval states its consequences first:** which field changes, how long the operator
+  watches, and when it rolls back. The form is not offered where the executor is certain to
+  refuse, for example for a StatefulSet.
+- **A report per incident**, to print, save as PDF or download as Markdown
+  (`/incidents/{name}/report` and `report.md`). It ends with what it leaves out, such as
+  events that could not be read or quotes that were dropped.
+
+The page is rendered in Go and compiled into the binary, without a build step or anything
+loaded from the internet, because it is used through `kubectl port-forward`. It works
+without JavaScript, except for the live updates. Logs and model answers are untrusted: they
+are escaped, and a Content-Security-Policy forbids foreign scripts. Approvals posted by
+another website are refused. There is no login yet, so the name of the approver is what was
+typed.
 
 ## Monitoring
 

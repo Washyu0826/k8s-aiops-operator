@@ -1,0 +1,68 @@
+{{define "head"}}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+{{end}}
+
+{{define "at"}}<time datetime="{{rfc .}}" data-f="clock">{{utc .}}</time>{{end}}
+{{define "ago"}}<time datetime="{{rfc .}}" data-f="ago">{{utc .}}</time>{{end}}
+
+{{/* Icons for the step states and incident tones. The label is always beside them. */}}
+{{define "icon"}}<svg class="i" viewBox="0 0 16 16" aria-hidden="true">
+{{- if or (eq . "done") (eq . "ok")}}<path d="M3.5 8.5l3 3 6-7"/>
+{{- else if or (eq . "now") (eq . "wait")}}<circle cx="8" cy="8" r="3" class="fill"/>
+{{- else if eq . "run"}}<path d="M13 8a5 5 0 1 1-2-4"/><path d="M11.5 1.5V4.300H8.700"/>
+{{- else if or (eq . "stop") (eq . "bad")}}<path d="M4 4l8 8M12 4l-8 8"/>
+{{- else if eq . "back"}}<path d="M6 3L3 6l3 3M3 6h6a3.500 3.500 0 0 1 0 7H6"/>
+{{- else if eq . "need"}}<path d="M8 3v6M8 12.200v.1"/>
+{{- else if or (eq . "skip") (eq . "mute")}}<path d="M4 8h8"/>
+{{- end}}</svg>{{end}}
+
+{{define "tag"}}<span class="tag {{.Tone}}">{{template "icon" .Tone}}{{.Label}}</span>{{end}}
+
+{{define "diff"}}<dl class="diff">
+  <div><dt>Before</dt><dd><code>{{.Before}}</code></dd></div>
+  <div class="new"><dt>{{if eq .Status.Phase "RolledBack"}}Tried{{else}}After{{end}}</dt><dd><code>{{.After}}</code></dd></div>
+  {{if eq .Status.Phase "RolledBack"}}<div><dt>Now</dt><dd><code>{{.Before}}</code></dd></div>{{end}}
+</dl>{{end}}
+
+{{define "report"}}
+<article class="report">
+  <header>
+    <p class="kind">Incident report{{if not .Status.CompletedAt}}, still open{{end}}</p>
+    <h2>{{.Spec.Problem}}</h2>
+    <p>{{.Workload}}{{with .Spec.ContainerName}}, container {{.}}{{end}}</p>
+    <p>{{template "tag" .}}</p>
+  </header>
+
+  <dl class="facts">
+    <div><dt>Detected</dt><dd>{{template "at" .CreationTimestamp.DeepCopy}}</dd></div>
+    {{with .Status.CompletedAt}}<div><dt>Closed</dt><dd>{{template "at" .}}</dd></div>{{end}}
+    {{with .Total}}<div><dt>Open for</dt><dd>{{.}}</dd></div>{{end}}
+    <div><dt>Affected Pods</dt><dd>{{if .Status.Occurrences}}{{.Status.Occurrences}}{{else}}1{{end}}</dd></div>
+  </dl>
+
+  <h3>Cause</h3>
+  <p>{{.Spec.Reason}}</p>
+  {{if .Cause}}<p><strong>{{.Cause}}.</strong> {{.Status.Diagnosis.Summary}}</p>
+  <p class="fine">This is the conclusion of {{.Status.Diagnosis.Provider}}/{{.Status.Diagnosis.Model}}. The operator checked that these lines are in the container's output or events:</p>
+  <ul class="quotes">{{range .Status.Diagnosis.Quotes}}<li><code>{{.}}</code></li>{{end}}</ul>
+  {{else}}<p>{{.Explanation}}</p>{{end}}
+
+  <h3>What was done</h3>
+  <table>
+    <thead><tr><th>Step</th><th>Time</th><th>Took</th></tr></thead>
+    <tbody>{{range .Steps}}{{if and (ne .State "todo") (ne .State "skip")}}<tr><td><strong>{{.Name}}</strong>{{with .Note}}<br>{{.}}{{end}}</td><td>{{with .At}}{{template "at" .}}{{else}}in progress{{end}}</td><td>{{.Took}}</td></tr>{{end}}{{end}}</tbody>
+  </table>
+  {{if and .Status.Applied .After}}{{template "diff" .}}{{end}}
+  {{if .Group | eq "closed"}}{{with .Status.Message}}<p class="outcome">{{sentence .}}</p>{{end}}{{end}}
+  {{range .FollowUps}}<p>Followed by <a href="/incidents/{{.}}">another incident</a> on the same workload.</p>{{end}}
+
+  <h3>What this report leaves out</h3>
+  <ul>{{range .Gaps}}<li>{{.}}</li>{{end}}</ul>
+  <p class="fine">Times are in <span data-zone>UTC</span>. Record <code>{{.Namespace}}/{{.Name}}</code></p>
+</article>
+{{end}}

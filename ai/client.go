@@ -28,7 +28,7 @@ func Diagnose(input Input) Advice {
 	}
 	switch input.Reason {
 	case "OOMKilled":
-		advice.Problem = "Container killed due to memory pressure"
+		advice.Problem = "Container ran out of memory"
 		advice.Reason = "Kubernetes reported OOMKilled; determine whether the cause is a container limit or node pressure."
 		advice.Suggestion = "Compare memory usage, limits, node pressure, and workload behavior before proposing a bounded memory change."
 	case "ImagePullFailure":

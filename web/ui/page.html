@@ -1,0 +1,176 @@
+{{define "page"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>{{if .Overview.Waiting}}({{.Overview.Waiting}}) {{end}}Incidents in {{.Namespace}}</title>
+{{template "head"}}
+</head>
+<body>
+{{$p := .}}
+<header class="top">
+  <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="28" height="28">AI Operator</a>
+  <p>Namespace <strong>{{.Namespace}}</strong></p>
+  {{if .Demo}}<p class="demo">Sample data, no cluster</p>{{end}}
+  <p id="live" class="live" role="status"></p>
+</header>
+
+<main class="desk">
+<section id="overview" class="panel overview" data-live>
+  <h1>{{if eq .Overview.Waiting 1}}1 incident needs you{{else if .Overview.Waiting}}{{.Overview.Waiting}} incidents need you{{else if .Overview.Running}}Nothing needs you, {{.Overview.Running}} in progress{{else}}Nothing needs you{{end}}</h1>
+  <p>{{with .Overview.OldestWaiting}}The oldest was found {{template "ago" .}}. {{end}}Nothing in the cluster changes without your approval.</p>
+  <nav aria-label="Filter incidents">
+    <a href="?show=waiting"{{if eq .Show "waiting"}} aria-current="true"{{end}}>Needs you <b>{{.Overview.Waiting}}</b></a>
+    <a href="?show=running"{{if eq .Show "running"}} aria-current="true"{{end}}>In progress <b>{{.Overview.Running}}</b></a>
+    <a href="?show=closed"{{if eq .Show "closed"}} aria-current="true"{{end}}>Closed <b>{{.Overview.Closed}}</b></a>
+    <a href="?"{{if not .Show}} aria-current="true"{{end}}>All <b>{{.Overview.All}}</b></a>
+  </nav>
+</section>
+
+<section class="panel list" aria-label="Incidents">
+  <h2>Incidents</h2>
+  <form role="search">
+    {{with .Show}}<input type="hidden" name="show" value="{{.}}">{{end}}
+    <label for="q" class="sr">Search incidents</label>
+    <input id="q" name="q" type="search" value="{{.Query}}" placeholder="Workload, Pod or fault">
+  </form>
+  <ol id="incidents" data-live>
+    {{range .Incidents}}<li><a id="to-{{.Name}}" href="/incidents/{{.Name}}{{if or $p.Show $p.Query}}?show={{$p.Show}}&amp;q={{$p.Query}}{{end}}"{{if and $p.Selected (eq .Name $p.Selected.Name)}} aria-current="page"{{end}}>
+      <strong>{{if .Spec.Workload.Name}}{{.Spec.Workload.Name}}{{else}}{{.Spec.PodName}}{{end}}</strong>
+      <span>{{.Spec.FailureReason}}, {{template "ago" .CreationTimestamp.DeepCopy}}</span>
+      {{template "tag" .}}</a></li>
+    {{else}}<li class="none">{{if or .Show .Query}}No incident matches. <a href="/">Show all</a>{{else}}No Pod in this namespace has failed since the operator started watching.{{end}}</li>{{end}}
+    {{if .Overview.Truncated}}<li class="none">There are more. Only the first {{len .Incidents}} are listed.</li>{{end}}
+  </ol>
+</section>
+
+{{with .Selected}}
+<section id="track" class="panel track" data-live data-state="{{.Label}}" data-name="{{.Workload}}" aria-label="Progress of this incident">
+  <div class="title">
+    <h2>{{.Spec.Problem}}</h2>
+    {{template "tag" .}}
+    <p>{{.Workload}}{{with .Spec.ContainerName}}, container {{.}}{{end}}{{with .Total}}, open for {{.}}{{end}}</p>
+  </div>
+  <ol>{{range .Steps}}<li class="{{.State}}"{{if or (eq .State "now") (eq .State "wait")}} aria-current="step"{{end}}>
+    <span class="dot">{{template "icon" .State}}</span>
+    <strong>{{.Name}}</strong>
+    <span>{{.Note}}</span>
+    <small>{{if .Took}}after {{.Took}}{{else}}{{with .At}}{{template "at" .}}{{end}}{{end}}</small></li>{{end}}</ol>
+</section>
+
+<div class="stages">
+<section id="decide" class="panel{{if eq .Group "waiting"}} focus{{end}}" data-live>
+  <h2>{{if eq .Group "waiting"}}Your decision{{else}}Decision and change{{end}}</h2>
+  {{with .Spec.CausedBy}}<p class="warn">This started after an <a href="/incidents/{{.}}">earlier approved change</a> to the same workload. That change did not work.</p>{{end}}
+  {{if eq .Group "waiting"}}
+    <p>{{.Spec.Suggestion}}</p>
+    {{if .Changeable}}
+    <form method="post" action="/suggestions/{{.Name}}/approve" class="approve">
+      {{if eq .Spec.Action "fix_image"}}
+      <label for="image">New image</label>
+      <input id="image" name="image" type="text" value="{{$p.CurrentImage}}" data-current="{{$p.CurrentImage}}" placeholder="registry.example/app:v2" required autocomplete="off" spellcheck="false">
+      {{with $p.CurrentImage}}<p class="fine">This is the image that is failing now. Correct it before you approve.</p>{{end}}
+      {{else}}
+      <label for="memoryLimit">New memory limit</label>
+      <input id="memoryLimit" name="memoryLimit" type="text" value="{{(index .Choices 1).Value}}" required autocomplete="off" spellcheck="false">
+      <p class="choices">{{range .Choices}}<button type="button" data-fill="memoryLimit" data-value="{{.Value}}">{{.Factor}} <b>{{.Value}}</b></button>{{end}}</p>
+      <p class="fine">Now {{.Before}}. Allowed is 1.25 to 2 times that, within the namespace quota.{{with .Spec.Memory.Request}} The request of {{.}} grows by the same factor.{{end}}</p>
+      {{end}}
+      <label for="approvedBy">Your name</label>
+      <input id="approvedBy" name="approvedBy" type="text" autocomplete="name">
+      <ol class="plan">
+        <li>Only the {{.Field}} of container <code>{{.Spec.ContainerName}}</code> in {{.Workload}} changes.</li>
+        <li>The operator waits up to {{$p.Verify}} for every replica{{if eq .Spec.Action "increase_memory"}}, then watches {{$p.Soak}} for another out-of-memory kill{{end}}.</li>
+        <li>If that fails, it restores the old value, unless someone else has changed {{.Workload}} since.</li>
+      </ol>
+      <p class="error" role="alert"></p>
+      <button type="submit" class="go">Approve this change</button>
+    </form>
+    {{else}}<p class="warn">{{.WhyNot}}</p>{{end}}
+    <form method="post" action="/suggestions/{{.Name}}/reject" class="reject">
+      <label for="reason">{{if .Changeable}}Or dismiss it, with a reason{{else}}What you found or did{{end}}</label>
+      <div class="row"><input id="reason" name="reason" type="text" autocomplete="off"><button type="submit">Dismiss</button></div>
+      <p class="error" role="alert"></p>
+    </form>
+  {{else}}
+    {{with .Status.Approval}}<p>Approved by <strong>{{.By}}</strong>{{with .At}}, {{template "at" .}}{{end}}.</p>{{end}}
+    {{if and .After .Status.Target}}{{template "diff" .}}{{end}}
+    {{with .Watch}}<div class="watch"><p>{{.Label}}</p><progress data-from="{{rfc .From.DeepCopy}}" data-to="{{rfc .To.DeepCopy}}"></progress><p class="fine" data-left></p></div>{{end}}
+    {{with .Status.Message}}<p class="outcome">{{sentence .}}</p>{{end}}
+    {{range .FollowUps}}<p class="warn">Afterwards <a href="/incidents/{{.}}">a new incident</a> opened on the same workload.</p>{{end}}
+  {{end}}
+</section>
+
+<section id="explain" class="panel" data-live>
+  <h2>Why it happened</h2>
+  <p>{{.Spec.Reason}}</p>
+  {{if .Cause}}
+  <p class="cause">{{.Cause}}</p>
+  <p>{{.Status.Diagnosis.Summary}}</p>
+  <h3>Lines that show it</h3>
+  <ol class="quotes">{{range $i, $q := .Status.Diagnosis.Quotes}}<li><a href="/incidents/{{$p.Selected.Name}}/output#quote-{{inc $i}}" data-output><code>{{$q}}</code></a></li>{{end}}</ol>
+  {{with .Status.Diagnosis.NextCheck}}<h3>Check next</h3><p>{{.}}</p>{{end}}
+  <p class="fine">Written by {{.Status.Diagnosis.Provider}}/{{.Status.Diagnosis.Model}}. The operator found every line above in the real output. The conclusion is the model's, and it cannot approve or change anything.</p>
+  {{else}}<p>{{.Explanation}}</p>{{end}}
+</section>
+
+<section id="output" class="panel output">
+  <h2>Container output</h2>
+  <p><a class="button" href="/incidents/{{.Name}}/output" data-output>Read it from the Pod</a></p>
+  <p class="fine">Read live and with secrets removed. The operator does not store it.</p>
+</section>
+
+<section id="pods" class="panel" data-live>
+  <h2>Affected Pods</h2>
+  {{if .Status.AffectedPods}}<table><thead><tr><th>Pod</th><th>Restarts</th><th>Last seen</th></tr></thead>
+  <tbody>{{range .Status.AffectedPods}}<tr><td>{{.Name}}</td><td>{{.Restarts}}</td><td>{{with .LastSeen}}{{template "ago" .}}{{end}}</td></tr>{{end}}</tbody></table>
+  {{else}}<p>{{.Spec.PodName}}</p>{{end}}
+  <details id="evidence"><summary>What the operator recorded ({{len .Spec.Evidence}})</summary><ul>{{range .Spec.Evidence}}<li>{{.}}</li>{{end}}</ul></details>
+</section>
+</div>
+
+<section class="panel viewer" aria-label="Report">
+  <div class="bar"><h2>Report</h2>
+    <a class="button" href="/incidents/{{.Name}}/report" data-print>Print or save as PDF</a>
+    <a class="button" href="/incidents/{{.Name}}/report.md">Markdown</a></div>
+  <div id="report" data-live>{{template "report" .}}</div>
+</section>
+{{else}}
+<section class="panel empty"><h2>{{if or .Show .Query}}Nothing to show here{{else}}All quiet{{end}}</h2>
+<p>When a container cannot start, keeps crashing, runs out of memory or cannot be scheduled, it appears here within seconds, and this page updates by itself.</p></section>
+{{end}}
+</main>
+</body>
+</html>{{end}}
+
+{{define "report-page"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>Incident {{.Selected.Workload}}</title>
+{{template "head"}}
+</head>
+<body class="paper">
+<p class="bar noprint"><a class="button" href="/incidents/{{.Selected.Name}}">Back to the incident</a><button type="button" class="button" data-print>Print or save as PDF</button></p>
+{{if .Demo}}<p class="demo">Sample data, no cluster</p>{{end}}
+{{template "report" .Selected}}
+</body>
+</html>{{end}}
+
+{{define "output-page"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>Output of {{.Incident.Spec.PodName}}</title>
+{{template "head"}}
+</head>
+<body class="paper wide">
+<p class="bar"><a class="button" href="/incidents/{{.Incident.Name}}">Back to the incident</a></p>
+<section id="output" class="panel output">
+  <h2>Container output</h2>
+  {{with .Message}}<p>{{.}}</p>{{end}}
+  {{range .Warnings}}<p class="warn">{{.}}</p>{{end}}
+  {{if .Missing}}<p class="warn">{{.Missing}} of the quoted lines {{if eq .Missing 1}}is{{else}}are{{end}} not in the output any more. It has moved on since the explanation was written.</p>{{end}}
+  {{range .Parts}}<h3>{{.Title}}</h3>
+  <pre tabindex="0">{{range .Lines}}<span{{if .Quote}} class="hit"{{if .First}} id="quote-{{.Quote}}"{{end}}{{end}}>{{.Text}}
+</span>{{end}}</pre>{{end}}
+  <p class="fine">Read from Pod {{.Incident.Spec.PodName}} at {{template "at" .ReadAt.DeepCopy}}. This is the end of the output, at most the last 100 lines or 8 KB per run, with secrets removed. The operator does not store it. <a href="/incidents/{{.Incident.Name}}/output" data-output>Read again</a></p>
+</section>
+</body>
+</html>{{end}}

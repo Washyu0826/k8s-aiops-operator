@@ -7,8 +7,17 @@ import (
 	"net/http"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// Output is what could be read from one container. Logs must already be
+// redacted.
+type Output struct {
+	Events   string
+	Logs     string
+	Warnings []string
+}
 
 type Server struct {
 	Address string
@@ -20,18 +29,23 @@ type Server struct {
 	// directly regardless of cache, so this does not reintroduce staleness.
 	Writer    client.Client
 	Namespace string
+	// ReadOutput reads what a container printed, for the page; optional.
+	ReadOutput func(context.Context, *corev1.Pod, string) Output
+	// Model names the model that explains crashes; empty without one.
+	Model string
+	// VerifyTimeout is how long a rollout may take before it counts as failed.
+	VerifyTimeout time.Duration
+	// MemorySoak is the observation window after a memory change.
+	MemorySoak time.Duration
+	// Demo marks every page as showing sample data.
+	Demo bool
 }
 
 func (s *Server) NeedLeaderElection() bool { return false }
 
 func (s *Server) Start(ctx context.Context) error {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", IndexHandler(s.Client, s.Namespace))
-	mux.HandleFunc("/suggestions", ListSuggestionsHandler(s.Client, s.Namespace))
-	mux.HandleFunc("POST /suggestions/{name}/approve", ApproveHandler(s.Writer, s.Namespace))
-	mux.HandleFunc("POST /suggestions/{name}/reject", RejectHandler(s.Writer, s.Namespace))
 	server := &http.Server{
-		Addr: s.Address, Handler: mux,
+		Addr: s.Address, Handler: s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,

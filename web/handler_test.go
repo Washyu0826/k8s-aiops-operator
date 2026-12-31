@@ -214,9 +214,7 @@ func TestIndexHandlerRendersEvidenceAndApprovalForm(t *testing.T) {
 		Spec:       v1.FixSuggestionSpec{PodName: "web-pod", ContainerName: "app", Problem: "bad image", Action: "fix_image", Evidence: []string{"observed reason: ImagePullFailure"}},
 		Status:     v1.FixSuggestionStatus{Phase: v1.PhaseProposed},
 	})
-	handler := IndexHandler(c, "default")
-	recorder := httptest.NewRecorder()
-	handler(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	recorder := get(t, &Server{Client: c, Namespace: "default"}, "/")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", recorder.Code)
 	}
@@ -238,15 +236,15 @@ func TestIndexShowsDiagnosisEscaped(t *testing.T) {
 			Quotes: []string{"API_TOKEN must be configured"}, Provider: "qwen", Model: "m",
 		}},
 	})
-	recorder := httptest.NewRecorder()
-	IndexHandler(c, "default")(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
-	body := recorder.Body.String()
-	if strings.Contains(body, "<script>") {
-		t.Fatal("model output was rendered as HTML")
-	}
-	for _, want := range []string{"Likely cause: app_missing_env", "API_TOKEN must be configured", "qwen/m"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("page lacks %q", want)
+	for _, path := range []string{"/", "/incidents/fix-1/report"} {
+		body := get(t, &Server{Client: c, Namespace: "default"}, path).Body.String()
+		if strings.Contains(body, "<script>") {
+			t.Fatalf("%s: model output was rendered as HTML", path)
+		}
+		for _, want := range []string{"A required setting is missing", "API_TOKEN must be configured", "qwen/m"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s lacks %q", path, want)
+			}
 		}
 	}
 }
@@ -338,9 +336,8 @@ func TestApproveMemoryRejectsValuesOutsidePolicy(t *testing.T) {
 
 func TestIndexPrefillsSuggestedMemory(t *testing.T) {
 	c := writerClient(t, memorySuggestion())
-	rec := httptest.NewRecorder()
-	IndexHandler(c, "default")(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if !strings.Contains(rec.Body.String(), `name="memoryLimit" value="48Mi"`) {
+	rec := get(t, &Server{Client: c, Namespace: "default"}, "/")
+	if !strings.Contains(rec.Body.String(), `name="memoryLimit" type="text" value="48Mi"`) {
 		t.Fatalf("expected a 48Mi pre-filled limit, body:\n%s", rec.Body.String())
 	}
 }

@@ -70,9 +70,10 @@ func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElec
 	if err != nil {
 		return err
 	}
+	collector := &controller.KubernetesCollector{Client: clientset}
 	pod := &controller.PodReconciler{
 		Client:    mgr.GetClient(),
-		Collector: &controller.KubernetesCollector{Client: clientset},
+		Collector: collector,
 		// Uncached: the optional node-reader ClusterRole grants get only. A
 		// Forbidden read means no memory change is ever proposed.
 		Nodes: mgr.GetAPIReader(),
@@ -97,7 +98,7 @@ func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElec
 	}
 	// The model is optional and has its own controller and queue, so a slow or
 	// unreachable provider delays explanations but never detection or fixes.
-	diagnosis := "rules"
+	diagnosis, model := "rules", ""
 	diagnoser, err := ai.DiagnoserFromEnv(os.Getenv)
 	if err != nil {
 		return err
@@ -105,7 +106,8 @@ func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElec
 	if diagnoser != nil {
 		diagnoser.HTTP = &http.Client{Timeout: 15 * time.Second}
 		metrics.InitModel(diagnoser.Provider.Name, diagnoser.Model)
-		diagnosis = "rules+" + diagnoser.Provider.Name + "/" + diagnoser.Model
+		model = diagnoser.Provider.Name + "/" + diagnoser.Model
+		diagnosis = "rules+" + model
 		if err := ctrl.NewControllerManagedBy(mgr).
 			Named("fixsuggestion-diagnosis").
 			For(&v1.FixSuggestion{}).
@@ -138,7 +140,13 @@ func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElec
 	}); err != nil {
 		return err
 	}
-	if err := mgr.Add(&web.Server{Address: httpAddress, Client: mgr.GetAPIReader(), Writer: mgr.GetClient(), Namespace: namespace}); err != nil {
+	if err := mgr.Add(&web.Server{
+		Address: httpAddress, Client: mgr.GetAPIReader(), Writer: mgr.GetClient(), Namespace: namespace,
+		Model: model, VerifyTimeout: controller.VerifyTimeout, MemorySoak: memorySoak,
+		ReadOutput: func(ctx context.Context, pod *corev1.Pod, container string) web.Output {
+			return web.Output(collector.Collect(ctx, pod, container))
+		},
+	}); err != nil {
 		return err
 	}
 	ctrl.Log.Info("starting advisory operator", "namespace", namespace, "diagnosis", diagnosis, "httpAddress", httpAddress)

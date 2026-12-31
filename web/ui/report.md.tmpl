@@ -1,0 +1,41 @@
+{{- with .Selected -}}
+# Incident: {{line .Spec.Problem}}
+
+- Workload: {{line .Workload}}{{with .Spec.ContainerName}}, container {{line .}}{{end}}
+- State: {{.Label}}
+- Detected: {{utc .CreationTimestamp.DeepCopy}}
+{{- with .Status.CompletedAt}}
+- Closed: {{utc .}}{{end}}
+{{- with .Total}}
+- Open for: {{.}}{{end}}
+- Affected Pods: {{if .Status.Occurrences}}{{.Status.Occurrences}}{{else}}1{{end}}
+
+## Cause
+
+{{line .Spec.Reason}}
+{{if .Cause}}
+**{{line .Cause}}.** {{line .Status.Diagnosis.Summary}}
+
+Conclusion of {{line .Status.Diagnosis.Provider}}/{{line .Status.Diagnosis.Model}}. The operator checked that these lines are in the container's output or events:
+{{range .Status.Diagnosis.Quotes}}
+- {{line .}}{{end}}
+{{else}}
+{{line .Explanation}}
+{{end}}
+## What was done
+
+| Step | Result | Time | Took |
+| --- | --- | --- | --- |
+{{- range .Steps}}{{if and (ne .State "todo") (ne .State "skip")}}
+| {{.Name}} | {{line .Note}} | {{with .At}}{{utc .}}{{else}}in progress{{end}} | {{.Took}} |{{end}}{{end}}
+{{if and .Status.Applied .After}}
+Changed the {{.Field}} from {{line .Before}} to {{line .After}}.{{if eq .Status.Phase "RolledBack"}} It did not help, so {{line .Before}} was restored.{{end}}
+{{end}}{{if eq .Group "closed"}}{{with .Status.Message}}
+Recorded outcome: {{line .}}
+{{end}}{{end}}
+## What this report leaves out
+{{range .Gaps}}
+- {{line .}}{{end}}
+
+Record: {{.Namespace}}/{{.Name}}
+{{end -}}

@@ -24,10 +24,22 @@ const mebibyte = 1 << 20
 
 // Suggested is the value the review form pre-fills: 1.5x, rounded up to Mi.
 func Suggested(oldLimit resource.Quantity) resource.Quantity {
-	v := oldLimit.Value() * 3 / 2
-	v = (v + mebibyte - 1) / mebibyte * mebibyte
-	return *resource.NewQuantity(v, resource.BinarySI)
+	return *resource.NewQuantity(roundUp(oldLimit.Value()*3/2), resource.BinarySI)
 }
+
+// Bounds returns the smallest and the largest limit that Validate accepts for
+// oldLimit. The smallest is rounded up to Mi when that still fits.
+func Bounds(oldLimit resource.Quantity) (low, high resource.Quantity) {
+	high = oldLimit.DeepCopy()
+	high.Add(oldLimit)
+	v := (oldLimit.Value()*minNumerator + minDenominator - 1) / minDenominator
+	if up := roundUp(v); up <= high.Value() {
+		v = up
+	}
+	return *resource.NewQuantity(v, resource.BinarySI), high
+}
+
+func roundUp(v int64) int64 { return (v + mebibyte - 1) / mebibyte * mebibyte }
 
 // ScaledRequest keeps the request:limit ratio. A zero old request stays zero.
 func ScaledRequest(oldLimit, oldRequest, newLimit resource.Quantity) resource.Quantity {

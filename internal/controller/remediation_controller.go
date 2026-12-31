@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	verifyTimeout      = 3 * time.Minute
+	// VerifyTimeout is how long a rollout may take before it counts as failed.
+	VerifyTimeout      = 3 * time.Minute
 	verifyPollInterval = 5 * time.Second
 	// defaultMemorySoak is how long a memory change must run without a new
 	// OOMKilled after its rollout before it counts as Resolved.
@@ -180,7 +181,7 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 
 	base := fix.DeepCopy()
 	now := metav1.NewTime(r.now())
-	deadline := metav1.NewTime(r.now().Add(verifyTimeout))
+	deadline := metav1.NewTime(r.now().Add(VerifyTimeout))
 	fix.Status.Phase = v1.PhaseVerifying
 	fix.Status.Applied = true
 	fix.Status.AppliedAt = &now

@@ -101,3 +101,20 @@ func TestUnusableInputs(t *testing.T) {
 		}
 	}
 }
+
+// The page offers these values as buttons, so none may be refused.
+func TestOfferedLimitsAreAccepted(t *testing.T) {
+	for _, limit := range []string{"1", "3", "1000", "900Ki", "1Mi", "3Mi", "100M", "512Mi", "1500Mi", "3G"} {
+		old := resource.MustParse(limit)
+		low, high := Bounds(old)
+		for _, value := range []resource.Quantity{low, high} {
+			plan, err := NewPlan(v1.MemoryResources{Limit: limit}, value.String(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := plan.Validate(nil, nil); err != nil {
+				t.Errorf("limit %s: offered %s: %v", limit, value.String(), err)
+			}
+		}
+	}
+}
