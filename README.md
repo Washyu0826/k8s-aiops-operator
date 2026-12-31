@@ -1,10 +1,50 @@
-# AI Operator
+# k8s-aiops-operator
 
-A Go-based Kubernetes operator that observes Pod failures, records reviewable
-`FixSuggestion` resources, and — only after a human approves a specific,
-verified parameter (e.g. an image reference) — executes exactly one bounded,
-verified remediation action. Diagnosis is **rule-based**; an optional Zhipu GLM
-or Alibaba Cloud Qwen model can explain why a container crashes, but never chooses the action.
+A Kubernetes operator that diagnoses workload failures from collected evidence
+and applies **human-approved** fixes with **rollout verification**.
+
+![Review page](docs/review-page.png)
+
+*The review page with sample data. Try it without a cluster: `go run ./web/demo`.*
+
+## Why
+
+Kubernetes already restarts failed containers. This project is about the
+failures a restart does **not** fix: a wrong image tag, a memory limit that is
+too small, a missing ConfigMap. For those, someone has to gather the same
+scattered evidence every time, decide what is wrong, change the owning workload,
+and then check that the change actually worked.
+
+The operator gathers the evidence and makes the fix a controlled, recorded step
+instead of an ad-hoc `kubectl edit`.
+
+## Design principles
+
+- **Rules decide, a model may explain.** The proposed action comes from
+  Kubernetes status alone. An optional model (Zhipu GLM or Alibaba Cloud Qwen) can
+  say why a container crashes. It must quote the evidence, every quote is looked
+  up in the original text, and nothing acts on its answer.
+- **Humans approve, the operator executes.** A person supplies the exact image or
+  memory limit. There is no automatic mode.
+- **Re-check before acting.** Immediately before a change, the operator confirms
+  that the failure still exists and the target is still the same object.
+- **Verify, don't assume.** A successful API call is not a successful repair. The
+  operator follows the rollout, and restores the old value if the change did not
+  help, unless somebody else has changed the workload since.
+- **Least privilege.** Rights in one namespace, and none to delete anything.
+
+## Status
+
+| Area | Status |
+|---|---|
+| Detection, incidents per workload, evidence collection | Done, run on kind |
+| `fix_image` and `increase_memory` with verification and rollback | Done, run on kind |
+| Metrics, alerts with runbooks, dashboard, leader failover | Done, run on kind |
+| Review page with incident reports | Done; reading real container output from the page is not yet tried on a cluster |
+| Model explanation of crashes | Built and tested against a stand-in; quality with real models not measured yet |
+| Evaluation on reproducible faults | 45 development cases run with rules only, [provisional](eval/results/dev-2026-10-25.md); 15 held-out cases not run |
+| Alibaba Cloud (ACK) deployment with Terraform | Planned |
+| Load tests, login for the review page | Planned |
 
 ## What works
 
@@ -24,12 +64,11 @@ or Alibaba Cloud Qwen model can explain why a container crashes, but never choos
 - A recurrence within 30 minutes after a suggestion closes is merged into it; after
   that a new numbered suggestion is opened. If an approved change is followed by a
   new failure on the same Deployment, the new suggestion records `causedBy`, the
-  original one moves from `Verifying` to `Failed`, and the review page says the
-  previous fix did not work.
+  original change is rolled back, and the review page says it did not work.
 - Reconciles suggestion status separately, so an interrupted create/status sequence
   can recover even if the original Pod has disappeared.
 - Persists a fault-handling state machine per suggestion (`Proposed` → `Approved`/
-  `Rejected` → `Executing` → `Verifying` → `Resolved`/`Failed`, plus `Obsolete` when
+  `Rejected` → `Executing` → `Verifying` → `Resolved`/`RolledBack`/`Failed`, plus `Obsolete` when
   the workload itself is gone) that survives an
   operator restart: it resumes from live cluster state instead of in-memory state.
 - Supports two controlled remediation actions end to end, `fix_image` and
@@ -77,12 +116,13 @@ flowchart LR
     E --> R[Rule diagnosis]
     R --> C[Create FixSuggestion: Proposed]
     C --> UI[Web review UI]
-    UI -->|approve with image| AP[Approved]
+    UI -->|approve with image or limit| AP[Approved]
     UI -->|reject| RJ[Rejected, terminal]
-    AP --> EX[Executing: patch Deployment image]
+    AP --> EX[Executing: patch the Deployment]
     EX --> V[Verifying: poll rollout status]
-    V -->|ready before deadline| OK[Resolved]
-    V -->|timeout / ProgressDeadlineExceeded| FA[Failed]
+    V -->|ready, no new failure| OK[Resolved]
+    V -->|timeout or new failure| RB[RolledBack]
+    V -->|same, but someone else changed the Deployment| FA[Failed]
 ```
 
 `main.go` wires the manager and its controllers: `PodReconciler` (detection),
@@ -103,8 +143,7 @@ go build -o bin/operator .
 docker build -t ai-operator:dev .
 ```
 
-The Docker build compiles a Linux binary from source; the old `operator.exe` is not
-used. Both Dockerfiles produce a non-root scratch image with CA certificates.
+The Docker build compiles a Linux binary from source. Both Dockerfiles produce a non-root scratch image with CA certificates.
 CI runs race-enabled tests, static analysis, and a container build/entry-point check.
 CI does not yet run a Kubernetes cluster integration test.
 
@@ -168,8 +207,8 @@ kubectl --context kind-ai-operator-demo rollout status deployment/web-bad-image
 
 It should reach `Resolved` once the new Pod is `Ready`. If you approve an image
 that also fails to pull, the rollout creates a new template revision: a second
-suggestion appears with `causedBy` pointing at the first, and the first moves to
-`Failed` without waiting for its verification deadline.
+suggestion appears with `causedBy` pointing at the first, and the first change is
+rolled back without waiting for its verification deadline.
 
 ## API and configuration
 
@@ -181,7 +220,7 @@ suggestion appears with `causedBy` pointing at the first, and the first moves to
 
 For another page, pass the URL-encoded token as `?continue=...`. An expired token
 returns HTTP 410; restart from the first page. Requests for another namespace are
-rejected. Other HTTP methods return 405. This replaces the prototype's bare array.
+rejected. Other HTTP methods return 405.
 
 `GET /` and `GET /incidents/{name}` render the review page. `POST /suggestions/{name}/approve` (form
 fields `image`, `approvedBy`) moves a `Proposed` suggestion to `Approved`;
@@ -205,10 +244,6 @@ For another namespace, update metadata namespaces and the RoleBinding subject
 namespace together. Keep the watched namespace and Role scope aligned.
 
 ## Review page
-
-![Review page](docs/review-page.png)
-
-*Sample data from `go run ./web/demo`, which needs no cluster.*
 
 - **One line per incident, whoever must act first.** Detection, explanation, decision,
   change and check are shown with their times, and the page follows the operator without
@@ -253,24 +288,6 @@ a runbook for every alert.
 
 The NetworkPolicy matters beyond metrics: without it, any Pod in the cluster can reach
 the review API, which has no login, and approve a change.
-
-## Upgrading the prototype
-
-Apply the new CRD and namespace-scoped RBAC before rolling out the new image.
-The old `ClusterRoleBinding/ai-operator-binding` still grants cluster-wide access
-if left installed. In the intended cluster, remove that legacy binding and role
-after checking that they belong to this prototype:
-
-```sh
-kubectl --context YOUR_CONTEXT get clusterrolebinding ai-operator-binding -o yaml
-kubectl --context YOUR_CONTEXT delete clusterrolebinding ai-operator-binding
-kubectl --context YOUR_CONTEXT delete clusterrole ai-operator-role
-```
-
-Existing suggestions are retained and are not relabeled or automatically adopted.
-The old Pod `ai-operator/restart-count` annotation is no longer read or written.
-After rebuilding the mutable local `:dev` tag, reload it into kind and restart the
-Deployment. Use immutable version tags/digests for shared deployments.
 
 ## Current limits and next milestones
 
