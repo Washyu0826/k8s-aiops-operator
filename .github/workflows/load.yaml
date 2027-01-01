@@ -1,0 +1,36 @@
+name: load
+on:
+  push:
+    branches: [load-check]
+permissions:
+  contents: read
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build the operator
+        run: docker build -t ai-operator:before .
+      - name: Create a cluster with simulated nodes
+        run: load/cluster/setup.sh ai-operator:before
+      - name: Measure
+        run: |
+          nproc; free -m
+          go run ./load -operators ai-operator:before -sizes 50,100,500,1000 | tee summary.txt
+          sed -n '/^| Operator/,$p' summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: State of the cluster
+        if: failure()
+        run: |
+          kubectl get pods -A | grep -v '^load-' | head -40
+          kubectl -n kube-system logs deployment/kwok-controller --tail=40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load
+          path: load.jsonl

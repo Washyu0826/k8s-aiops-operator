@@ -1,0 +1,9 @@
+# Every simulated container has the log that setup.sh writes.
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: ClusterLogs
+metadata:
+  name: load
+spec:
+  logs:
+    - logsFile: /load/app.log
+      previousLogsFile: /load/app.log

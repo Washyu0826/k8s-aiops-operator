@@ -1,0 +1,46 @@
+# What the simulated kubelets do, next to the "fast" stages that KWOK ships.
+# A Pod whose image cannot be pulled waits like a real one. Every other Pod gets
+# ready at once; the load generator then reports crashes itself, so that all of
+# them happen at a known moment.
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata:
+  name: pod-image-pull-fails
+spec:
+  resourceRef:
+    apiGroup: v1
+    kind: Pod
+  selector:
+    matchExpressions:
+      - key: .metadata.deletionTimestamp
+        operator: DoesNotExist
+      - key: .spec.containers.[].image
+        operator: In
+        values: ["registry.invalid/app:broken"]
+      - key: .status.containerStatuses
+        operator: DoesNotExist
+  next:
+    event:
+      type: Warning
+      reason: Failed
+      message: 'Failed to pull image "registry.invalid/app:broken": failed to resolve reference: dial tcp: lookup registry.invalid: no such host'
+    statusTemplate: |
+      {{ $now := Now }}
+      conditions:
+      - {type: Initialized, status: "True", lastTransitionTime: {{ $now | Quote }}}
+      - {type: Ready, status: "False", reason: ContainersNotReady, lastTransitionTime: {{ $now | Quote }}}
+      - {type: ContainersReady, status: "False", reason: ContainersNotReady, lastTransitionTime: {{ $now | Quote }}}
+      containerStatuses:
+      {{ range .spec.containers }}
+      - image: {{ .image | Quote }}
+        name: {{ .name | Quote }}
+        ready: false
+        restartCount: 0
+        started: false
+        state:
+          waiting:
+            reason: ImagePullBackOff
+            message: 'Back-off pulling image "registry.invalid/app:broken"'
+      {{ end }}
+      phase: Pending
+      startTime: {{ $now | Quote }}

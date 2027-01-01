@@ -1,0 +1,22 @@
+# The control plane of a kind cluster limits its own controllers to 20 requests a
+# second, and would spend minutes creating the workloads. Higher limits leave the
+# operator as the thing that is measured.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    apiVersion: kubeadm.k8s.io/v1beta4
+    controllerManager:
+      extraArgs:
+        - {name: kube-api-qps, value: "500"}
+        - {name: kube-api-burst, value: "1000"}
+        - {name: concurrent-deployment-syncs, value: "20"}
+        - {name: concurrent-replicaset-syncs, value: "20"}
+        - {name: concurrent-namespace-syncs, value: "20"}
+    scheduler:
+      extraArgs:
+        - {name: kube-api-qps, value: "500"}
+        - {name: kube-api-burst, value: "1000"}
