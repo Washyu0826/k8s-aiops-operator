@@ -139,10 +139,12 @@ func table(results []result) string {
 		repaired, outcome := "", ""
 		if r.Repaired != nil {
 			repaired = fmt.Sprintf("%.1f / %.1f / %.1f", r.Repaired.P50, r.Repaired.P95, r.Repaired.Max)
+		}
+		if r.Results != nil {
 			outcome = strings.Trim(fmt.Sprint(r.Results), "map[]")
 		}
 		if r.Explained != nil {
-			outcome = fmt.Sprintf("explained %.1f / %.1f / %.1f", r.Explained.P50, r.Explained.P95, r.Explained.Max)
+			outcome += fmt.Sprintf(" explained %.1f / %.1f / %.1f", r.Explained.P50, r.Explained.P95, r.Explained.Max)
 		}
 		if r.Error != "" {
 			outcome += " " + r.Error

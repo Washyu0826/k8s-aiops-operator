@@ -145,6 +145,7 @@ type progress struct {
 	explained   map[string]time.Time
 	phases      map[string]string
 	suggestions map[string]bool
+	outcomes    map[string]int // of the final diagnoses
 }
 
 func (p *progress) see(object any) {
@@ -165,6 +166,7 @@ func (p *progress) see(object any) {
 	}
 	if _, known := p.explained[name]; !known && fix.Status.Diagnosis.Final() {
 		p.explained[name] = now
+		p.outcomes[fix.Status.Diagnosis.Outcome+" "+fix.Status.Diagnosis.Message]++
 	}
 }
 
@@ -205,7 +207,7 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 	if err := apply(ctx, "rbac.yaml", ns); err != nil {
 		return err
 	}
-	seen := &progress{noticed: map[string]time.Time{}, finished: map[string]time.Time{}, explained: map[string]time.Time{}, phases: map[string]string{}, suggestions: map[string]bool{}}
+	seen := &progress{noticed: map[string]time.Time{}, finished: map[string]time.Time{}, explained: map[string]time.Time{}, phases: map[string]string{}, suggestions: map[string]bool{}, outcomes: map[string]int{}}
 	store, err := cache.New(l.admin, cache.Options{Scheme: l.scheme, DefaultNamespaces: map[string]cache.Config{ns: {}}})
 	if err != nil {
 		return err
@@ -246,6 +248,12 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 		return settled == r.Size, fmt.Sprintf("%d of %d", settled, r.Size)
 	}); err != nil {
 		return err
+	}
+	// Without the log, the operator would have less to read than in reality, and
+	// nothing to ask a model about.
+	log, err := l.core.CoreV1().Pods(ns).GetLogs(pods.Items[0].Name, &corev1.PodLogOptions{Container: "app"}).DoRaw(ctx)
+	if err != nil || !strings.Contains(string(log), "connection refused") {
+		return fmt.Errorf("the simulated containers have no usable log: %w: %.200q", err, log)
 	}
 	raw, err := json.Marshal(pods.Items[0])
 	if err != nil {
@@ -317,6 +325,15 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 		})
 		explained := spreadOf(seen.delays(failedAt, seen.explained))
 		r.Explained = &explained
+		seen.mu.Lock()
+		defer seen.mu.Unlock()
+		r.Results = map[string]int{}
+		for outcome, n := range seen.outcomes {
+			r.Results[outcome] = n
+			if err == nil && !strings.HasPrefix(outcome, "Answered") {
+				err = fmt.Errorf("the model was not asked or not understood")
+			}
+		}
 		return err
 	}
 	select {
