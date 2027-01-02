@@ -64,7 +64,7 @@ func TestOOMProposesMemoryIncreaseOnlyWhenPreconditionsHold(t *testing.T) {
 				pod.Spec.Containers[0].Resources = corev1.ResourceRequirements{}
 			}
 			c := testClient(t, replicaSetFixture("default", "web-abc", "web", "deploy-1"), pod)
-			r := &PodReconciler{Client: c, Collector: &countingCollector{}}
+			r := &PodReconciler{Client: c}
 			if !tc.noNodes {
 				var objects []client.Object
 				if tc.node != nil {
@@ -104,10 +104,9 @@ func memoryDeployment(limit, request string) *appsv1.Deployment {
 // was diagnosed on, with the template deployment has now.
 func diagnosedReplicaSet(deployment *appsv1.Deployment) *appsv1.ReplicaSet {
 	rs := replicaSetFixture("default", "web-abc", "web", "deploy-1")
-	revision := map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: "abc"}
-	rs.Labels = revision
+	rs.Labels[appsv1.DefaultDeploymentUniqueLabelKey] = "abc"
 	rs.Spec.Template = *deployment.Spec.Template.DeepCopy()
-	rs.Spec.Template.Labels = revision
+	rs.Spec.Template.Labels[appsv1.DefaultDeploymentUniqueLabelKey] = "abc"
 	return rs
 }
 

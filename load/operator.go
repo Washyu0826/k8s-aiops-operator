@@ -13,23 +13,44 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 )
 
 // operator is the Deployment of deployment.yaml, with its limits.
 type operator struct {
 	*lab
 	namespace string
+	modelURL  string // of the stand-in for a model, if the scenario has one
 }
 
 // start returns when the operator's container started.
 func (o *operator) start(ctx context.Context, image string) (time.Time, error) {
-	if err := apply(ctx, "deployment.yaml", o.namespace, "image: ai-operator:dev", "image: "+image); err != nil {
+	raw, err := os.ReadFile("deployment.yaml")
+	if err != nil {
+		return time.Time{}, err
+	}
+	deployment := &appsv1.Deployment{}
+	if err := yaml.UnmarshalStrict(raw, deployment); err != nil {
+		return time.Time{}, err
+	}
+	deployment.Namespace = o.namespace
+	container := &deployment.Spec.Template.Spec.Containers[0]
+	container.Image = image
+	if o.modelURL != "" {
+		container.Env = append(container.Env, corev1.EnvVar{Name: "LLM_ENDPOINT", Value: o.modelURL}, corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/model/ca.crt"})
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "model", MountPath: "/model"})
+		deployment.Spec.Template.Spec.Volumes = append(deployment.Spec.Template.Spec.Volumes, corev1.Volume{Name: "model", VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "model"}},
+		}})
+	}
+	if err := o.client.Create(ctx, deployment); err != nil {
 		return time.Time{}, err
 	}
 	var began time.Time
-	err := eventually(ctx, "leading operator", 3*time.Minute, func() (bool, string) {
+	err = eventually(ctx, "leading operator", 3*time.Minute, func() (bool, string) {
 		pod, err := o.pod(ctx)
 		if err != nil {
 			return false, err.Error()

@@ -1,5 +1,6 @@
 package ai
 
+// Input is the evidence a model gets about a failure.
 type Input struct {
 	Reason string
 	Events string
@@ -16,17 +17,17 @@ type Advice struct {
 	Evidence   []string `json:"evidence"`
 }
 
-// Diagnose uses Kubernetes status as evidence; logs alone do not authorize a change.
-// This deterministic baseline deliberately does not call an external AI service.
-func Diagnose(input Input) Advice {
+// Diagnose applies fixed rules to the reason Kubernetes gives for a failure.
+// Logs are not an input: what a container prints must never authorize a change.
+func Diagnose(reason string) Advice {
 	advice := Advice{
 		Problem:    "Unclassified workload failure",
 		Reason:     "The available status does not establish a root cause.",
 		Suggestion: "Review container logs, workload configuration, and recent changes.",
 		Action:     "investigate",
-		Evidence:   []string{"Observed Kubernetes reason: " + input.Reason},
+		Evidence:   []string{"Observed Kubernetes reason: " + reason},
 	}
-	switch input.Reason {
+	switch reason {
 	case "OOMKilled":
 		advice.Problem = "Container ran out of memory"
 		advice.Reason = "Kubernetes reported OOMKilled; determine whether the cause is a container limit or node pressure."
@@ -48,12 +49,6 @@ func Diagnose(input Input) Advice {
 		advice.Problem = "Pod cannot be scheduled"
 		advice.Reason = "The PodScheduled condition reports Unschedulable."
 		advice.Suggestion = "Inspect resource requests, node capacity, affinity, taints, and persistent volume constraints."
-	}
-	if input.Events != "" {
-		advice.Evidence = append(advice.Evidence, "Recent Pod events were collected; raw messages are not persisted.")
-	}
-	if input.Logs != "" {
-		advice.Evidence = append(advice.Evidence, "Bounded container logs were collected; raw logs are not persisted.")
 	}
 	return advice
 }

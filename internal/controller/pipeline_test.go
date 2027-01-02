@@ -25,7 +25,7 @@ func TestDetectedFailureIsRemediatedAfterApproval(t *testing.T) {
 	pod := podOwnedBy("default", "web-pod", "pod-1", "web-rs", "ErrImagePull")
 	c := testClient(t, deployment, rs, pod)
 
-	if _, err := (&PodReconciler{Client: c, Collector: &countingCollector{}}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}); err != nil {
+	if _, err := (&PodReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}); err != nil {
 		t.Fatal(err)
 	}
 	list := &v1.FixSuggestionList{}

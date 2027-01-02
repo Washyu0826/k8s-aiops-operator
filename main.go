@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -28,32 +29,41 @@ func main() {
 	var namespace, httpAddress, probeAddress, metricsAddress string
 	var leaderElection bool
 	var memorySoak time.Duration
+	var modelConcurrency int
 	flag.StringVar(&namespace, "namespace", "default", "Namespace to observe and store suggestions in")
 	flag.StringVar(&httpAddress, "http-address", "127.0.0.1:8081", "Suggestion API listen address")
 	flag.StringVar(&probeAddress, "probe-address", ":8082", "Health probe listen address")
 	flag.StringVar(&metricsAddress, "metrics-address", "127.0.0.1:8083", "Prometheus metrics listen address; 0 disables it")
 	flag.BoolVar(&leaderElection, "leader-elect", true, "Use a namespace-scoped leader lease")
 	flag.DurationVar(&memorySoak, "memory-soak", 10*time.Minute, "How long a memory increase must run without a new OOMKilled before it is Resolved")
+	flag.IntVar(&modelConcurrency, "model-concurrency", 4, "How many root-cause questions may wait for the model at the same time")
 	logOptions := zap.Options{}
 	logOptions.BindFlags(flag.CommandLine)
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&logOptions)))
-	if err := run(namespace, httpAddress, probeAddress, metricsAddress, leaderElection, memorySoak); err != nil {
+	if err := run(namespace, httpAddress, probeAddress, metricsAddress, leaderElection, memorySoak, modelConcurrency); err != nil {
 		ctrl.Log.Error(err, "operator stopped")
 		os.Exit(1)
 	}
 }
 
-func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElection bool, memorySoak time.Duration) error {
+func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElection bool, memorySoak time.Duration, modelConcurrency int) error {
 	if namespace == "" {
 		return fmt.Errorf("namespace must not be empty")
+	}
+	if modelConcurrency < 1 {
+		return fmt.Errorf("model-concurrency must be at least 1")
 	}
 	config, err := ctrl.GetConfig()
 	if err != nil {
 		return err
 	}
 	mgr, err := ctrl.NewManager(config, ctrl.Options{
-		Cache:                   cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		Cache: cache.Options{
+			DefaultNamespaces: map[string]cache.Config{namespace: {}},
+			// Nothing reads them, and they are a large part of every object.
+			DefaultTransform: cache.TransformStripManagedFields(),
+		},
 		Metrics:                 metricsserver.Options{BindAddress: metricsAddress},
 		HealthProbeBindAddress:  probeAddress,
 		LeaderElection:          leaderElection,
@@ -72,8 +82,7 @@ func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElec
 	}
 	collector := &controller.KubernetesCollector{Client: clientset}
 	pod := &controller.PodReconciler{
-		Client:    mgr.GetClient(),
-		Collector: collector,
+		Client: mgr.GetClient(),
 		// Uncached: the optional node-reader ClusterRole grants get only. A
 		// Forbidden read means no memory change is ever proposed.
 		Nodes: mgr.GetAPIReader(),
@@ -111,10 +120,15 @@ func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElec
 		if err := ctrl.NewControllerManagedBy(mgr).
 			Named("fixsuggestion-diagnosis").
 			For(&v1.FixSuggestion{}).
+			// An answer takes seconds, and during an outage many containers need
+			// one. Only this controller runs in parallel: it writes a field that no
+			// other one reads, and the queue never runs the same suggestion twice
+			// at a time.
+			WithOptions(crcontroller.Options{MaxConcurrentReconciles: modelConcurrency}).
 			Complete(&controller.DiagnosisReconciler{
 				Client:    mgr.GetClient(),
 				Live:      mgr.GetAPIReader(),
-				Collector: pod.Collector,
+				Collector: collector,
 				Model:     diagnoser,
 				Provider:  diagnoser.Provider.Name,
 				ModelName: diagnoser.Model,

@@ -16,7 +16,7 @@ import (
 
 func deploymentPod(name, uid, rsName, hash string, state corev1.ContainerState) *corev1.Pod {
 	pod := podOwnedBy("default", name, uid, rsName, "")
-	pod.Labels = map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: hash}
+	pod.Labels[appsv1.DefaultDeploymentUniqueLabelKey] = hash
 	pod.Status.ContainerStatuses[0].State = state
 	return pod
 }
@@ -51,7 +51,7 @@ func TestCrashLoopStateTransitionKeepsOneIncident(t *testing.T) {
 	pod := deploymentPod("web-abc-1", "pod-1", "web-abc", "abc",
 		corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1}})
 	c := testClient(t, rs, pod)
-	r := &PodReconciler{Client: c, Collector: &countingCollector{}}
+	r := &PodReconciler{Client: c}
 	reconcilePod(t, r, pod)
 
 	pod.Status.ContainerStatuses[0].State = waiting("CrashLoopBackOff")
@@ -75,9 +75,8 @@ func TestReplicasOfOneRevisionShareAnIncident(t *testing.T) {
 	rs := replicaSetFixture("default", "web-abc", "web", "deploy-1")
 	first := deploymentPod("web-abc-1", "pod-1", "web-abc", "abc", waiting("ErrImagePull"))
 	second := deploymentPod("web-abc-2", "pod-2", "web-abc", "abc", waiting("ImagePullBackOff"))
-	collector := &countingCollector{}
 	c := testClient(t, rs, first, second)
-	r := &PodReconciler{Client: c, Collector: collector}
+	r := &PodReconciler{Client: c}
 
 	reconcilePod(t, r, first)
 	items := suggestions(t, c)
@@ -88,8 +87,8 @@ func TestReplicasOfOneRevisionShareAnIncident(t *testing.T) {
 	reconcilePod(t, r, first)
 
 	items = suggestions(t, c)
-	if len(items) != 1 || collector.calls != 1 {
-		t.Fatalf("suggestions=%d collections=%d, want one of each", len(items), collector.calls)
+	if len(items) != 1 {
+		t.Fatalf("suggestions=%d, want one", len(items))
 	}
 	status := items[0].Status
 	if status.Phase != v1.PhaseProposed || status.Occurrences != 2 || len(status.AffectedPods) != 2 {
@@ -111,7 +110,7 @@ func TestNewTemplateRevisionOpensNewIncident(t *testing.T) {
 	oldPod := deploymentPod("web-abc-1", "pod-1", "web-abc", "abc", waiting("ErrImagePull"))
 	newPod := deploymentPod("web-def-1", "pod-2", "web-def", "def", waiting("ErrImagePull"))
 	c := testClient(t, oldRS, newRS, oldPod, newPod)
-	r := &PodReconciler{Client: c, Collector: &countingCollector{}}
+	r := &PodReconciler{Client: c}
 	reconcilePod(t, r, oldPod)
 	reconcilePod(t, r, newPod)
 
@@ -136,7 +135,7 @@ func TestRecurrenceIsMergedOnlyWithinCooldown(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := testClient(t, rs, pod.DeepCopy())
 			now := closedAt
-			r := &PodReconciler{Client: c, Collector: &countingCollector{}, Now: func() time.Time { return now }}
+			r := &PodReconciler{Client: c, Now: func() time.Time { return now }}
 			reconcilePod(t, r, pod)
 			items := suggestions(t, c)
 			first := &items[0]
@@ -177,7 +176,7 @@ func TestFailureAfterApprovedChangeIsLinkedToIt(t *testing.T) {
 		Status:     v1.FixSuggestionStatus{Phase: v1.PhaseVerifying, Applied: true, ExecutedAt: &executed},
 	}
 	c := testClient(t, newRS, newPod, original)
-	r := &PodReconciler{Client: c, Collector: &countingCollector{}, Now: func() time.Time { return executedAt.Add(time.Minute) }}
+	r := &PodReconciler{Client: c, Now: func() time.Time { return executedAt.Add(time.Minute) }}
 	reconcilePod(t, r, newPod)
 
 	var followUp *v1.FixSuggestion
@@ -227,7 +226,7 @@ func TestWorkloadIdentityByControllerKind(t *testing.T) {
 func TestPodWaitsForItsReplicaSetToBeObserved(t *testing.T) {
 	pod := deploymentPod("web-abc-1", "pod-1", "web-abc", "abc", waiting("ErrImagePull"))
 	c := testClient(t, pod)
-	result := reconcilePod(t, &PodReconciler{Client: c, Collector: &countingCollector{}}, pod)
+	result := reconcilePod(t, &PodReconciler{Client: c}, pod)
 	if result.RequeueAfter <= 0 || len(suggestions(t, c)) != 0 {
 		t.Fatalf("requeue=%v suggestions=%d, want a retry and no partial incident", result.RequeueAfter, len(suggestions(t, c)))
 	}
@@ -240,7 +239,7 @@ func TestContainerThatCannotStartIsOneIncident(t *testing.T) {
 	startError := &corev1.ContainerStateTerminated{ExitCode: 128, Reason: "StartError", FinishedAt: started}
 	pod := deploymentPod("web-pod", "pod-1", "web-rs", "rev-1", waiting("RunContainerError"))
 	c := testClient(t, deploymentFixture("default", "web", 1, "app:v1"), replicaSetFixture("default", "web-rs", "web", "deploy-1"), pod)
-	r := &PodReconciler{Client: c, Collector: &countingCollector{}}
+	r := &PodReconciler{Client: c}
 	crash := map[string]string{"family": "crash"}
 	before, _ := metric(t, "ai_operator_detection_delay_seconds", crash)
 

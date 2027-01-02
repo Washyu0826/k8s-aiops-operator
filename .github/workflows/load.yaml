@@ -7,22 +7,35 @@ permissions:
 jobs:
   load:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: compare
+            args: -scenarios crash,image -sizes 100,500,1000 -operators ai-operator:before,ai-operator:after
+          - name: model
+            args: -scenarios model -sizes 100 -operators ai-operator:before,ai-operator:after
+          - name: large
+            args: -scenarios crash,image -sizes 2000,4000 -operators ai-operator:after
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      - name: Build the operator
-        run: docker build -t ai-operator:before .
+      - name: Build both versions
+        run: |
+          git fetch --depth=1 origin main
+          git worktree add ../before FETCH_HEAD
+          docker build -q -t ai-operator:before ../before
+          docker build -q -t ai-operator:after .
       - name: Create a cluster with simulated nodes
-        run: load/cluster/setup.sh ai-operator:before
+        run: load/cluster/setup.sh ai-operator:before ai-operator:after
       - name: Measure
         run: |
-          nproc; free -m
-          go run ./load -operators ai-operator:before -sizes 50,100,500,1000 | tee summary.txt
+          go run ./load ${{ matrix.args }} | tee summary.txt
           sed -n '/^| Operator/,$p' summary.txt >> "$GITHUB_STEP_SUMMARY"
       - name: State of the cluster
         if: failure()
@@ -32,5 +45,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: load
+          name: load-${{ matrix.name }}
           path: load.jsonl

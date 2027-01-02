@@ -38,6 +38,9 @@ type result struct {
 	Results  map[string]int `json:"results,omitempty"`
 	Repair   *usage         `json:"repair,omitempty"`
 
+	// Explained is from a failure to the model's answer, in the model scenario.
+	Explained *spread `json:"explained,omitempty"`
+
 	PeakMemoryMiB float64 `json:"peakMemoryMiB"`
 	Restarts      int     `json:"restarts"`
 	StoppedFor    string  `json:"stoppedFor,omitempty"` // why the operator last restarted
@@ -67,7 +70,7 @@ func round(v float64) float64 {
 
 func main() {
 	operators := flag.String("operators", "ai-operator:dev", "Comma-separated operator images to compare, loaded into the cluster")
-	scenarios := flag.String("scenarios", "crash,image", "Comma-separated scenarios")
+	scenarios := flag.String("scenarios", "crash,image", "Comma-separated scenarios: crash, image, model")
 	sizes := flag.String("sizes", "100,500,1000", "Comma-separated numbers of Deployments that fail")
 	rounds := flag.Int("rounds", 1, "How often to repeat everything")
 	deadline := flag.Duration("deadline", 10*time.Minute, "How long the operator may take for all failures")
@@ -137,6 +140,9 @@ func table(results []result) string {
 		if r.Repaired != nil {
 			repaired = fmt.Sprintf("%.1f / %.1f / %.1f", r.Repaired.P50, r.Repaired.P95, r.Repaired.Max)
 			outcome = strings.Trim(fmt.Sprint(r.Results), "map[]")
+		}
+		if r.Explained != nil {
+			outcome = fmt.Sprintf("explained %.1f / %.1f / %.1f", r.Explained.P50, r.Explained.P95, r.Explained.Max)
 		}
 		if r.Error != "" {
 			outcome += " " + r.Error

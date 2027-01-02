@@ -24,9 +24,10 @@ func deploymentFixture(namespace, name string, generation int64, image string) *
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: "deploy-1", Generation: generation},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: int32Ptr(1),
+			Replicas: int32Ptr(1), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
 			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: image}}},
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: image}}},
 			},
 		},
 	}
@@ -36,7 +37,7 @@ func replicaSetFixture(namespace, name, deploymentName, deploymentUID string) *a
 	isController := true
 	return &appsv1.ReplicaSet{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: namespace, UID: "rs-1",
+			Name: name, Namespace: namespace, UID: "rs-1", Labels: map[string]string{"app": "web"},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: "apps/v1", Kind: "Deployment", Name: deploymentName, UID: metaUID(deploymentUID), Controller: &isController,
 			}},
@@ -48,7 +49,7 @@ func podOwnedBy(namespace, name, podUID, rsName string, reason string) *corev1.P
 	isController := true
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: namespace, UID: metaUID(podUID),
+			Name: name, Namespace: namespace, UID: metaUID(podUID), Labels: map[string]string{"app": "web"},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: "apps/v1", Kind: "ReplicaSet", Name: rsName, UID: "rs-1", Controller: &isController,
 			}},
@@ -526,5 +527,62 @@ func TestReconcileIgnoresTerminalAndUnapprovedPhases(t *testing.T) {
 		if got.Status.Phase != phase {
 			t.Fatalf("phase %q was mutated to %q", phase, got.Status.Phase)
 		}
+	}
+}
+
+// A label says nothing about ownership: a Pod somebody runs with the labels of
+// the Deployment, for example to debug it, must not count as one of its Pods.
+func TestPodWithTheLabelsOfTheDeploymentIsNotItsPod(t *testing.T) {
+	deployment := deploymentFixture("default", "web", 1, "registry.invalid/bad:missing")
+	healthy := podOwnedBy("default", "web-pod", "pod-1", "web-rs", "")
+	healthy.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	alone := podOwnedBy("default", "debug", "pod-2", "web-rs", "ErrImagePull")
+	alone.OwnerReferences = nil
+	fix := approvedSuggestion("pod-1")
+	c := testClient(t, deployment, replicaSetFixture("default", "web-rs", "web", "deploy-1"), healthy, alone, fix)
+	if got := reconcileFix(t, &RemediationReconciler{Client: c}, fix); got.Status.Phase != v1.PhaseResolved || got.Status.Applied {
+		t.Fatalf("got %s: %s", got.Status.Phase, got.Status.Message)
+	}
+}
+
+// selectiveClient reports lists that copy every Pod or ReplicaSet of the
+// namespace out of the cache. One per approval is enough to run the operator
+// out of memory when many are approved together.
+type selectiveClient struct {
+	client.Client
+	t     *testing.T
+	lists int
+}
+
+func (c *selectiveClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	switch list.(type) {
+	case *corev1.PodList, *appsv1.ReplicaSetList:
+		c.lists++
+		if selector := (&client.ListOptions{}).ApplyOptions(opts).LabelSelector; selector == nil || selector.Empty() {
+			c.t.Errorf("%T without a selector", list)
+		}
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+func TestChecksReadOnlyTheirOwnWorkload(t *testing.T) {
+	deployment := memoryDeployment("32Mi", "16Mi")
+	fix := approvedMemorySuggestion()
+	c := &selectiveClient{t: t, Client: testClient(t, deployment, diagnosedReplicaSet(deployment), oomPod("web-abc-1", "pod-1", time.Now()), fix)}
+	r := &RemediationReconciler{Client: c}
+	got := reconcileFix(t, r, fix)
+	if got.Status.Phase != v1.PhaseVerifying {
+		t.Fatalf("got %s: %s", got.Status.Phase, got.Status.Message)
+	}
+	// The rollout is ready, so the next check looks for new OOM kills.
+	now := metav1.Now()
+	got.Status.RolloutReadyAt = &now
+	if err := c.Status().Update(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	before := c.lists
+	reconcileFix(t, r, got)
+	if before == 0 || c.lists == before {
+		t.Fatalf("lists: %d before the change, %d after", before, c.lists-before)
 	}
 }

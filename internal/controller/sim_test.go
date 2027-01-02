@@ -380,14 +380,10 @@ func (s *apiServer) reconcileDeployment(d *appsv1.Deployment) {
 		created = true
 		current = &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
 			Name: d.Name + "-" + hash, Namespace: d.Namespace,
-			Labels:          map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: hash},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(d, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
 		}, Spec: appsv1.ReplicaSetSpec{Template: *d.Spec.Template.DeepCopy()}}
-		current.Spec.Template.Labels = maps.Clone(current.Spec.Template.Labels)
-		if current.Spec.Template.Labels == nil {
-			current.Spec.Template.Labels = map[string]string{}
-		}
 		current.Spec.Template.Labels[appsv1.DefaultDeploymentUniqueLabelKey] = hash
+		current.Labels = maps.Clone(current.Spec.Template.Labels)
 		_ = s.create(current)
 	}
 	// The current ReplicaSet gets the highest revision number and a copy of the
@@ -407,7 +403,7 @@ func (s *apiServer) reconcileDeployment(d *appsv1.Deployment) {
 	for i := len(pods); i < desired; i++ {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 			Name: fmt.Sprintf("%s-%d", current.Name, s.uids), Namespace: d.Namespace,
-			Labels:          map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: hash},
+			Labels:          maps.Clone(current.Spec.Template.Labels),
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(current, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
 		}, Spec: *current.Spec.Template.Spec.DeepCopy()}
 		pod.Spec.NodeName = "node-1"
@@ -490,7 +486,7 @@ func (s *apiServer) undo(d *appsv1.Deployment) {
 		return
 	}
 	d.Spec.Template = *previous.Spec.Template.DeepCopy()
-	d.Spec.Template.Labels = nil // only ever holds the hash here
+	delete(d.Spec.Template.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
 	d.Annotations = maps.Clone(previous.Annotations)
 	delete(d.Annotations, revisionAnnotation)
 }

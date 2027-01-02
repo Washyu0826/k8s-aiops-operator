@@ -179,9 +179,13 @@ func newWorld(sc scenario, faults ...fault) *world {
 	}})
 	d := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: simNamespace},
-		Spec: appsv1.DeploymentSpec{Replicas: int32Ptr(1), Template: corev1.PodTemplateSpec{
-			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
-		}},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: int32Ptr(1), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+			},
+		},
 	}
 	setContainer(d, oldImage, sc.limit)
 	_ = w.api.create(d)
@@ -289,7 +293,7 @@ func (w *world) play() {
 	}()
 	ctx := context.Background()
 	now := func() time.Time { return w.api.clock }
-	pods := &PodReconciler{Client: w.client, Nodes: w.client, Collector: &countingCollector{}, Now: now}
+	pods := &PodReconciler{Client: w.client, Nodes: w.client, Now: now}
 	for _, pod := range w.api.list(w.api.head(), "Pod") {
 		_, _ = pods.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)})
 	}

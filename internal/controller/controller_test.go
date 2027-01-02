@@ -18,13 +18,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-type countingCollector struct{ calls int }
-
-func (c *countingCollector) Collect(context.Context, *corev1.Pod, string) Evidence {
-	c.calls++
-	return Evidence{Warnings: []string{"Container logs unavailable (previous=false)."}}
-}
-
 func testClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -60,10 +53,9 @@ func TestRepeatedObservationAndRestartDoNotDuplicateOrMutatePod(t *testing.T) {
 	if err := c.Get(ctx, key, before); err != nil {
 		t.Fatal(err)
 	}
-	collector := &countingCollector{}
 	for i := 0; i < 3; i++ {
 		// Recreate the reconciler to model loss of all process-local state.
-		r := &PodReconciler{Client: c, Collector: collector}
+		r := &PodReconciler{Client: c}
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
 		}
@@ -72,8 +64,8 @@ func TestRepeatedObservationAndRestartDoNotDuplicateOrMutatePod(t *testing.T) {
 	if err := c.List(ctx, list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Items) != 1 || collector.calls != 1 {
-		t.Fatalf("suggestions=%d collections=%d, want one of each", len(list.Items), collector.calls)
+	if len(list.Items) != 1 {
+		t.Fatalf("suggestions=%d, want one", len(list.Items))
 	}
 	after := &corev1.Pod{}
 	if err := c.Get(ctx, key, after); err != nil {
@@ -87,7 +79,7 @@ func TestRepeatedObservationAndRestartDoNotDuplicateOrMutatePod(t *testing.T) {
 	if err := c.Status().Update(ctx, after); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (&PodReconciler{Client: c, Collector: collector}).Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+	if _, err := (&PodReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.List(ctx, list); err != nil {
@@ -102,7 +94,7 @@ func TestReplacementPodGetsDistinctIdentity(t *testing.T) {
 	ctx := context.Background()
 	pod := failingPod()
 	c := testClient(t, pod)
-	r := &PodReconciler{Client: c, Collector: &countingCollector{}}
+	r := &PodReconciler{Client: c}
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}
 	if _, err := r.Reconcile(ctx, req); err != nil {
 		t.Fatal(err)
@@ -134,7 +126,7 @@ func (c failingGetClient) Get(_ context.Context, key client.ObjectKey, _ client.
 }
 
 func TestReadErrorsAreReturnedForRetry(t *testing.T) {
-	r := &PodReconciler{Client: failingGetClient{testClient(t)}, Collector: &countingCollector{}}
+	r := &PodReconciler{Client: failingGetClient{testClient(t)}}
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "default", Name: "demo"}})
 	if !apierrors.IsForbidden(err) {
 		t.Fatalf("expected retryable permission error, got %v", err)
@@ -150,7 +142,7 @@ func (c failingCreateClient) Create(context.Context, client.Object, ...client.Cr
 func TestFailedPersistenceIsRetried(t *testing.T) {
 	pod := failingPod()
 	c := testClient(t, pod)
-	r := &PodReconciler{Client: failingCreateClient{c}, Collector: &countingCollector{}}
+	r := &PodReconciler{Client: failingCreateClient{c}}
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(pod)}
 	if _, err := r.Reconcile(context.Background(), req); err == nil {
 		t.Fatal("create error was swallowed")

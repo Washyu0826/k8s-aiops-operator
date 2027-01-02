@@ -142,6 +142,7 @@ type progress struct {
 	mu          sync.Mutex
 	noticed     map[string]time.Time
 	finished    map[string]time.Time
+	explained   map[string]time.Time
 	phases      map[string]string
 	suggestions map[string]bool
 }
@@ -162,6 +163,20 @@ func (p *progress) see(object any) {
 	if _, known := p.finished[name]; !known && v1.IsTerminalPhase(fix.Status.Phase) {
 		p.finished[name] = now
 	}
+	if _, known := p.explained[name]; !known && fix.Status.Diagnosis.Final() {
+		p.explained[name] = now
+	}
+}
+
+// delays are the times from start to until, for the workloads that got there.
+func (p *progress) delays(start, until map[string]time.Time) []float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var delays []float64
+	for name, at := range until {
+		delays = append(delays, at.Sub(start[name]).Seconds())
+	}
+	return delays
 }
 
 func (p *progress) count(phase func(string) bool) int {
@@ -190,7 +205,7 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 	if err := apply(ctx, "rbac.yaml", ns); err != nil {
 		return err
 	}
-	seen := &progress{noticed: map[string]time.Time{}, finished: map[string]time.Time{}, phases: map[string]string{}, suggestions: map[string]bool{}}
+	seen := &progress{noticed: map[string]time.Time{}, finished: map[string]time.Time{}, explained: map[string]time.Time{}, phases: map[string]string{}, suggestions: map[string]bool{}}
 	store, err := cache.New(l.admin, cache.Options{Scheme: l.scheme, DefaultNamespaces: map[string]cache.Config{ns: {}}})
 	if err != nil {
 		return err
@@ -243,6 +258,14 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 	time.Sleep(5 * time.Second) // let the control plane finish with the new Pods
 
 	o := &operator{lab: l, namespace: ns}
+	if r.Scenario == "model" {
+		model, err := l.startModel(ctx, ns)
+		if err != nil {
+			return err
+		}
+		defer model.Close()
+		o.modelURL = model.URL
+	}
 	defer func() {
 		r.PeakMemoryMiB, r.Restarts, r.StoppedFor = o.condition()
 		if err != nil || r.Missed > 0 || r.Restarts > 0 {
@@ -285,13 +308,17 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 		return err
 	}
 	r.Storm = storm.since(start)
-	var delays []float64
-	seen.mu.Lock()
-	for name, at := range seen.noticed {
-		delays = append(delays, at.Sub(failedAt[name]).Seconds())
-	}
-	seen.mu.Unlock()
+	delays := seen.delays(failedAt, seen.noticed)
 	r.Noticed, r.Missed = spreadOf(delays), r.Size-len(delays)
+	if r.Scenario == "model" {
+		err := eventually(ctx, "explanation of every failure", deadline, func() (bool, string) {
+			n := len(seen.delays(failedAt, seen.explained))
+			return n >= r.Size, fmt.Sprintf("%d of %d", n, r.Size)
+		})
+		explained := spreadOf(seen.delays(failedAt, seen.explained))
+		r.Explained = &explained
+		return err
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -345,18 +372,14 @@ func (l *lab) repair(ctx context.Context, r *result, ns string, seen *progress, 
 	_ = eventually(ctx, "result for every approval", deadline, func() (bool, string) {
 		return seen.count(v1.IsTerminalPhase) >= len(fixes.Items), ""
 	})
-	var delays []float64
+	repaired := spreadOf(seen.delays(approvedAt, seen.finished))
+	r.Repaired = &repaired
 	r.Results = map[string]int{}
 	seen.mu.Lock()
-	for name, at := range seen.finished {
-		delays = append(delays, at.Sub(approvedAt[name]).Seconds())
-	}
 	for _, phase := range seen.phases {
 		r.Results[phase]++
 	}
 	seen.mu.Unlock()
-	repaired := spreadOf(delays)
-	r.Repaired = &repaired
 
 	deployments := &appsv1.DeploymentList{}
 	if err := l.client.List(ctx, deployments, client.InNamespace(ns), client.HasLabels{"load"}); err != nil {

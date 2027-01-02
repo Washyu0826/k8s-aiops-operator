@@ -42,7 +42,7 @@ func ago(d time.Duration) *metav1.Time {
 }
 
 func incident(name, kind, workload, reason, family string, age time.Duration, pods int32) *v1.FixSuggestion {
-	advice := ai.Diagnose(ai.Input{Reason: reason, Events: "x", Logs: "x"})
+	advice := ai.Diagnose(reason)
 	pod := workload + "-6f7c9d5b8-x2k4p"
 	fix := &v1.FixSuggestion{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, CreationTimestamp: *ago(age)},

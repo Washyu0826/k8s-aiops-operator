@@ -36,9 +36,13 @@ type EvidenceCollector interface {
 	Collect(context.Context, *corev1.Pod, string) Evidence
 }
 
+// PodReconciler opens an incident for each failure. It works from the Pod's
+// status alone: events and logs do not change what the rules propose, and
+// reading them for every failure made the API server search all events of the
+// namespace each time. They are read when a person or a model looks at the
+// incident.
 type PodReconciler struct {
 	client.Client
-	Collector EvidenceCollector
 	// Nodes reads Nodes for the increase_memory precondition; optional. It
 	// should be an uncached reader: the operator only has get on nodes.
 	Nodes client.Reader
@@ -109,14 +113,7 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 		return r.Status().Patch(ctx, latest, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 	}
 
-	collectionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	evidence := r.Collector.Collect(collectionCtx, pod, failure.Container)
-	cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	input := ai.Input{Reason: failure.Reason, Events: evidence.Events, Logs: evidence.Logs}
-	advice := ai.Diagnose(input)
+	advice := ai.Diagnose(failure.Reason)
 	var baseline *v1.MemoryResources
 	if failure.Reason == "OOMKilled" {
 		var why string
@@ -159,7 +156,7 @@ func (r *PodReconciler) observe(ctx context.Context, pod *corev1.Pod, workload v
 			PodName: pod.Name, PodNamespace: pod.Namespace, PodUID: string(pod.UID),
 			ContainerName: failure.Container, FailureReason: failure.Reason, FailureFamily: family,
 			Workload: workload, Fingerprint: fingerprint, CausedBy: causedBy, Memory: baseline,
-			Evidence: append(advice.Evidence, evidence.Warnings...),
+			Evidence: advice.Evidence,
 		},
 	}
 	// The name is derived from fingerprint and sequence, so a create racing a

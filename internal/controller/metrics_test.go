@@ -54,7 +54,7 @@ func TestIncidentIsCountedOnceWithItsDetectionDelay(t *testing.T) {
 	}
 	c := testClient(t, deploymentFixture("default", "web", 1, "app:v1"), replicaSetFixture("default", "web-rs", "web", "deploy-1"), pod)
 	clock := now
-	r := &PodReconciler{Client: c, Collector: &countingCollector{}, Now: func() time.Time { return clock }}
+	r := &PodReconciler{Client: c, Now: func() time.Time { return clock }}
 	incident := map[string]string{"family": "crash", "action": "investigate"}
 	crash := map[string]string{"family": "crash"}
 	incidents, _ := metric(t, "ai_operator_incidents_total", incident)
@@ -160,7 +160,7 @@ func TestIncidentThatAlreadyExistsIsNotCountedAgain(t *testing.T) {
 	c := testClient(t, deploymentFixture("default", "web", 1, "app:v1"), replicaSetFixture("default", "web-rs", "web", "deploy-1"), pod)
 	labels := map[string]string{"family": "image-pull", "action": "fix_image"}
 	before, _ := metric(t, "ai_operator_incidents_total", labels)
-	r := &PodReconciler{Client: staleListClient{c}, Collector: &countingCollector{}}
+	r := &PodReconciler{Client: staleListClient{c}}
 	reconcilePod(t, r, pod)
 	reconcilePod(t, r, pod)
 	if got, _ := metric(t, "ai_operator_incidents_total", labels); got-before != 1 {

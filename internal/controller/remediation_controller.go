@@ -541,9 +541,16 @@ func sameQuantity(a, b string) bool {
 }
 
 // deploymentPods returns the Pods of every ReplicaSet the Deployment controls.
+// The selector only narrows the search, so that a check does not copy every Pod
+// of the namespace out of the cache. Ownership decides.
 func deploymentPods(ctx context.Context, c client.Reader, deployment *appsv1.Deployment) ([]corev1.Pod, error) {
+	selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+	if err != nil {
+		return nil, err
+	}
+	candidates := []client.ListOption{client.InNamespace(deployment.Namespace), client.MatchingLabelsSelector{Selector: selector}}
 	replicaSets := &appsv1.ReplicaSetList{}
-	if err := c.List(ctx, replicaSets, client.InNamespace(deployment.Namespace)); err != nil {
+	if err := c.List(ctx, replicaSets, candidates...); err != nil {
 		return nil, err
 	}
 	owned := map[string]bool{}
@@ -553,7 +560,7 @@ func deploymentPods(ctx context.Context, c client.Reader, deployment *appsv1.Dep
 		}
 	}
 	pods := &corev1.PodList{}
-	if err := c.List(ctx, pods, client.InNamespace(deployment.Namespace)); err != nil {
+	if err := c.List(ctx, pods, candidates...); err != nil {
 		return nil, err
 	}
 	var out []corev1.Pod
