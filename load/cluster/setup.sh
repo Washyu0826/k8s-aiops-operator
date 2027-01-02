@@ -13,8 +13,10 @@ for image in "$@"; do
   kind load docker-image "$image" --name load
 done
 
-# More workers than the default of 4, so that the simulated nodes keep up.
-curl -sSfL "$kwok/kwok.yaml" | sed 's/podPlayStageParallelism: 4/podPlayStageParallelism: 32/' | kubectl apply -f -
+# More workers than the default of 4, so that the simulated nodes keep up, and
+# the handlers that serve container logs.
+curl -sSfL "$kwok/kwok.yaml" |
+  sed 's/^\( *\)podPlayStageParallelism: 4$/\1podPlayStageParallelism: 32\n\1enableDebuggingHandlers: true/' | kubectl apply -f -
 kubectl wait --for=condition=Established crd/stages.kwok.x-k8s.io crd/clusterlogs.kwok.x-k8s.io --timeout=60s
 kubectl apply -f "$kwok/stage-fast.yaml" -f stages.yaml -f logs.yaml
 kubectl patch stage pod-ready --type=json -p '[{"op":"add","path":"/spec/selector/matchExpressions/-",
