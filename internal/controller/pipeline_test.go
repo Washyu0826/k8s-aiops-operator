@@ -51,7 +51,7 @@ func TestDetectedFailureIsRemediatedAfterApproval(t *testing.T) {
 		t.Fatalf("approve returned %d: %s", rec.Code, rec.Body.String())
 	}
 
-	if _, err := (&RemediationReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+	if _, err := (&RemediationReconciler{Client: c, Live: c}).Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 		t.Fatal(err)
 	}
 	got := &v1.FixSuggestion{}

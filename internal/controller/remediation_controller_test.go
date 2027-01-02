@@ -82,7 +82,7 @@ func TestExecuteAppliesApprovedImageAndMovesToVerifying(t *testing.T) {
 	pod := podOwnedBy("default", "web-pod", "pod-1", "web-rs", "ErrImagePull")
 	fix := approvedSuggestion("pod-1")
 	c := testClient(t, deployment, rs, pod, fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestExecuteResumingFromExecutingDoesNotDoublePatch(t *testing.T) {
 	fix.Status.Phase = v1.PhaseExecuting
 	fix.Status.Target = &v1.RemediationTarget{Kind: "Deployment", Name: "web", Namespace: "default", UID: "deploy-1", Generation: 2, Container: "app", PreviousImage: "registry.invalid/bad:missing"}
 	c := testClient(t, deployment, rs, pod, fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestResumeSaysWhatItCanKnowAboutAChangeWithoutAMark(t *testing.T) {
 			fix.Status.Target = &v1.RemediationTarget{Kind: "Deployment", Name: "web", Namespace: "default", UID: "deploy-1",
 				Generation: 3, Container: "app", PreviousImage: "registry.invalid/bad:missing"}
 			c := testClient(t, deployment, fix)
-			got := reconcileFix(t, &RemediationReconciler{Client: c}, fix)
+			got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c}, fix)
 			if got.Status.Phase != v1.PhaseFailed || !strings.Contains(got.Status.Message, tc.message) || (got.Status.Target != nil) != tc.target {
 				t.Fatalf("got %s: %s (target %v)", got.Status.Phase, got.Status.Message, got.Status.Target)
 			}
@@ -191,7 +191,7 @@ func TestExecuteRefusesTheValueThatIsAlreadyFailing(t *testing.T) {
 	fix.Status.Approval.Image = "registry.invalid/bad:missing"
 	c := testClient(t, deployment, replicaSetFixture("default", "web-rs", "web", "deploy-1"),
 		podOwnedBy("default", "web-pod", "pod-1", "web-rs", "ErrImagePull"), fix)
-	got := reconcileFix(t, &RemediationReconciler{Client: c}, fix)
+	got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c}, fix)
 	if got.Status.Phase != v1.PhaseFailed || got.Status.Applied || !strings.Contains(got.Status.Message, "already failing") {
 		t.Fatalf("got %s: %s", got.Status.Phase, got.Status.Message)
 	}
@@ -227,7 +227,7 @@ func TestExecuteAbstainsWhenFailureNoLongerObserved(t *testing.T) {
 	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 	fix := approvedSuggestion("pod-1")
 	c := testClient(t, deployment, rs, pod, fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 		t.Fatal(err)
@@ -252,7 +252,7 @@ func TestExecuteFailsWhenPodHasNoDeploymentOwner(t *testing.T) {
 	fix := approvedSuggestion("pod-1")
 	fix.Spec.Workload = v1.WorkloadRef{Kind: "Pod", Name: "web-pod", UID: "pod-1"}
 	c := testClient(t, pod, fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestExecuteProceedsWhenDiagnosedPodWasReplaced(t *testing.T) {
 	pod := podOwnedBy("default", "web-pod-new", "pod-2", "web-rs", "ImagePullBackOff") // replica that replaced pod-1
 	fix := approvedSuggestion("pod-1")
 	c := testClient(t, deployment, rs, pod, fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func TestExecuteIsObsoleteWhenDeploymentIsGoneOrReplaced(t *testing.T) {
 			ctx := context.Background()
 			fix := approvedSuggestion("pod-1")
 			c := testClient(t, append(objects, fix)...)
-			if _, err := (&RemediationReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
+			if _, err := (&RemediationReconciler{Client: c, Live: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 				t.Fatal(err)
 			}
 			got := &v1.FixSuggestion{}
@@ -322,7 +322,7 @@ func TestExecuteFailsWithoutFailureCode(t *testing.T) {
 	fix := approvedSuggestion("pod-1")
 	fix.Spec.FailureReason = ""
 	c := testClient(t, deployment, rs, pod, fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 		t.Fatal(err)
@@ -367,7 +367,7 @@ func TestVerifyResolvesWhenRolloutReady(t *testing.T) {
 	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 5, UpdatedReplicas: 1, ReadyReplicas: 1, Replicas: 1}
 	fix := verifyingSuggestion(5, time.Now().Add(time.Minute))
 	c := testClient(t, deployment, fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 		t.Fatal(err)
@@ -387,7 +387,7 @@ func TestVerifyRequeuesBeforeDeadlineWhenNotReady(t *testing.T) {
 	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 5, UpdatedReplicas: 1, ReadyReplicas: 0, Replicas: 1}
 	fix := verifyingSuggestion(5, time.Now().Add(time.Minute))
 	c := testClient(t, deployment, fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)})
 	if err != nil {
@@ -433,7 +433,7 @@ func TestVerificationFailureRollsBackUnchangedDeployment(t *testing.T) {
 				}})
 			}
 			c := testClient(t, objects...)
-			if _, err := (&RemediationReconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
+			if _, err := (&RemediationReconciler{Client: c, Live: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 				t.Fatal(err)
 			}
 			got := &v1.FixSuggestion{}
@@ -493,7 +493,7 @@ func TestVerificationFailureDoesNotRollBackAfterAnotherChange(t *testing.T) {
 			deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 6, UpdatedReplicas: 1, Replicas: 1}
 			fix := verifyingSuggestion(5, time.Now().Add(-time.Minute))
 			c := testClient(t, deployment, fix)
-			got := reconcileFix(t, &RemediationReconciler{Client: c}, fix)
+			got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c}, fix)
 			if got.Status.Phase != tc.phase || !strings.Contains(got.Status.Message, tc.message) {
 				t.Fatalf("got %s: %s, want %s mentioning %q", got.Status.Phase, got.Status.Message, tc.phase, tc.message)
 			}
@@ -516,7 +516,7 @@ func TestReconcileIgnoresTerminalAndUnapprovedPhases(t *testing.T) {
 			Status:     v1.FixSuggestionStatus{Phase: phase},
 		}
 		c := testClient(t, fix)
-		r := &RemediationReconciler{Client: c}
+		r := &RemediationReconciler{Client: c, Live: c}
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 			t.Fatalf("phase %q: %v", phase, err)
 		}
@@ -540,7 +540,7 @@ func TestPodWithTheLabelsOfTheDeploymentIsNotItsPod(t *testing.T) {
 	alone.OwnerReferences = nil
 	fix := approvedSuggestion("pod-1")
 	c := testClient(t, deployment, replicaSetFixture("default", "web-rs", "web", "deploy-1"), healthy, alone, fix)
-	if got := reconcileFix(t, &RemediationReconciler{Client: c}, fix); got.Status.Phase != v1.PhaseResolved || got.Status.Applied {
+	if got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c}, fix); got.Status.Phase != v1.PhaseResolved || got.Status.Applied {
 		t.Fatalf("got %s: %s", got.Status.Phase, got.Status.Message)
 	}
 }
@@ -556,7 +556,7 @@ type selectiveClient struct {
 
 func (c *selectiveClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	switch list.(type) {
-	case *corev1.PodList, *appsv1.ReplicaSetList:
+	case *corev1.PodList, *metav1.PartialObjectMetadataList:
 		c.lists++
 		if selector := (&client.ListOptions{}).ApplyOptions(opts).LabelSelector; selector == nil || selector.Empty() {
 			c.t.Errorf("%T without a selector", list)
@@ -569,7 +569,7 @@ func TestChecksReadOnlyTheirOwnWorkload(t *testing.T) {
 	deployment := memoryDeployment("32Mi", "16Mi")
 	fix := approvedMemorySuggestion()
 	c := &selectiveClient{t: t, Client: testClient(t, deployment, diagnosedReplicaSet(deployment), oomPod("web-abc-1", "pod-1", time.Now()), fix)}
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 	got := reconcileFix(t, r, fix)
 	if got.Status.Phase != v1.PhaseVerifying {
 		t.Fatalf("got %s: %s", got.Status.Phase, got.Status.Message)

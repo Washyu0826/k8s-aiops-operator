@@ -119,7 +119,8 @@ func TestRollbackIsCountedWithItsDuration(t *testing.T) {
 	labels := map[string]string{"action": "fix_image", "outcome": "rolled_back"}
 	before, _ := metric(t, "ai_operator_remediations_total", labels)
 	seen, total := metric(t, "ai_operator_remediation_duration_seconds", labels)
-	r := &RemediationReconciler{Client: testClient(t, deployment, fix), Now: func() time.Time { return now }}
+	c := testClient(t, deployment, fix)
+	r := &RemediationReconciler{Client: c, Live: c, Now: func() time.Time { return now }}
 	for range 2 {
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(fix)}); err != nil {
 			t.Fatal(err)

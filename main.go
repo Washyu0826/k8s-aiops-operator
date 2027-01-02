@@ -17,7 +17,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -59,11 +58,7 @@ func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElec
 		return err
 	}
 	mgr, err := ctrl.NewManager(config, ctrl.Options{
-		Cache: cache.Options{
-			DefaultNamespaces: map[string]cache.Config{namespace: {}},
-			// Nothing reads them, and they are a large part of every object.
-			DefaultTransform: cache.TransformStripManagedFields(),
-		},
+		Cache:                   controller.CacheOptions(namespace),
 		Metrics:                 metricsserver.Options{BindAddress: metricsAddress},
 		HealthProbeBindAddress:  probeAddress,
 		LeaderElection:          leaderElection,
@@ -102,7 +97,7 @@ func run(namespace, httpAddress, probeAddress, metricsAddress string, leaderElec
 	if err := ctrl.NewControllerManagedBy(mgr).
 		Named("fixsuggestion-remediation").
 		For(&v1.FixSuggestion{}).
-		Complete(&controller.RemediationReconciler{Client: mgr.GetClient(), MemorySoak: memorySoak}); err != nil {
+		Complete(&controller.RemediationReconciler{Client: mgr.GetClient(), Live: mgr.GetAPIReader(), MemorySoak: memorySoak}); err != nil {
 		return err
 	}
 	// The model is optional and has its own controller and queue, so a slow or

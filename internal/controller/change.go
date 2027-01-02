@@ -71,18 +71,22 @@ func changeBy(fix *v1.FixSuggestion, deployment *appsv1.Deployment) *change {
 // changed since may have a different fault, or none, and gets its own
 // suggestion if it fails. The comparison is the one the Deployment controller
 // uses to find the ReplicaSet of a template.
-func onDiagnosedRevision(ctx context.Context, c client.Reader, deployment *appsv1.Deployment, revision string) (bool, error) {
+func onDiagnosedRevision(ctx context.Context, c, live client.Reader, deployment *appsv1.Deployment, revision string) (bool, error) {
 	if revision == "" {
 		return true, nil // recorded before suggestions carried a revision
 	}
-	replicaSets := &appsv1.ReplicaSetList{}
+	replicaSets := replicaSetMetadataList()
 	if err := c.List(ctx, replicaSets, client.InNamespace(deployment.Namespace),
 		client.MatchingLabels{appsv1.DefaultDeploymentUniqueLabelKey: revision}); err != nil {
 		return false, err
 	}
-	for _, rs := range replicaSets.Items {
-		if owner := metav1.GetControllerOf(&rs); owner == nil || owner.UID != deployment.UID {
+	for _, known := range replicaSets.Items {
+		if owner := metav1.GetControllerOf(&known); owner == nil || owner.UID != deployment.UID {
 			continue
+		}
+		rs := &appsv1.ReplicaSet{}
+		if err := live.Get(ctx, client.ObjectKeyFromObject(&known), rs); err != nil {
+			return false, client.IgnoreNotFound(err)
 		}
 		template := rs.Spec.Template.DeepCopy()
 		delete(template.Labels, appsv1.DefaultDeploymentUniqueLabelKey)

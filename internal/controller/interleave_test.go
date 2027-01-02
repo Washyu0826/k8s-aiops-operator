@@ -206,7 +206,7 @@ func (w *world) approveOnly() bool {
 }
 
 func (w *world) remediateTwice() {
-	r := &RemediationReconciler{Client: w.client, Now: func() time.Time { return w.api.clock }, MemorySoak: time.Minute}
+	r := &RemediationReconciler{Client: w.client, Live: w.live, Now: func() time.Time { return w.api.clock }, MemorySoak: time.Minute}
 	for range 2 {
 		_, _ = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: simNamespace, Name: w.main}})
 	}

@@ -45,6 +45,8 @@ const (
 // never re-applies a change that already happened.
 type RemediationReconciler struct {
 	client.Client
+	// Live is an uncached reader, for what the cache leaves out (see CacheOptions).
+	Live client.Reader
 	// Now defaults to time.Now; overridable so tests can control deadlines.
 	Now func() time.Time
 	// MemorySoak defaults to defaultMemorySoak.
@@ -184,7 +186,7 @@ func (r *RemediationReconciler) execute(ctx context.Context, fix *v1.FixSuggesti
 			}
 			target.PreviousMemory = &live
 		}
-		current, err := onDiagnosedRevision(ctx, r.Client, deployment, fix.Spec.Workload.Revision)
+		current, err := onDiagnosedRevision(ctx, r.Client, r.Live, deployment, fix.Spec.Workload.Revision)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -549,7 +551,7 @@ func deploymentPods(ctx context.Context, c client.Reader, deployment *appsv1.Dep
 		return nil, err
 	}
 	candidates := []client.ListOption{client.InNamespace(deployment.Namespace), client.MatchingLabelsSelector{Selector: selector}}
-	replicaSets := &appsv1.ReplicaSetList{}
+	replicaSets := replicaSetMetadataList()
 	if err := c.List(ctx, replicaSets, candidates...); err != nil {
 		return nil, err
 	}

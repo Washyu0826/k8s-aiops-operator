@@ -35,7 +35,10 @@ const (
 	goodImage   = "registry.example/app:1.0"
 	fixedImage  = "registry.example/app:1.1"
 	fakeNodes   = 20
-	workers     = 64 // requests the load generator has open at the same time
+	// oldRevisions is how many ReplicaSets Kubernetes keeps of past rollouts,
+	// unless told otherwise.
+	oldRevisions = 10
+	workers      = 64 // requests the load generator has open at the same time
 )
 
 // lab is the cluster the runs take place in, one namespace per run.
@@ -193,7 +196,7 @@ func (p *progress) count(phase func(string) bool) int {
 	return n
 }
 
-func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (err error) {
+func (l *lab) measure(ctx context.Context, r *result, manifest string, deadline time.Duration) (err error) {
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "load-"}}
 	if err := l.client.Create(ctx, namespace); err != nil {
 		return err
@@ -231,7 +234,7 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 	for i := range names {
 		names[i] = fmt.Sprintf("app-%04d", i)
 	}
-	if err := each(names, func(name string) error { return l.client.Create(ctx, workload(ns, name, image)) }); err != nil {
+	if err := each(names, func(name string) error { return l.deploy(ctx, ns, name, image) }); err != nil {
 		return err
 	}
 	pods := &corev1.PodList{}
@@ -263,9 +266,10 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 	if err := each(pods.Items, func(pod corev1.Pod) error { return l.events(ctx, &pod, "Pulled", "Created", "Started") }); err != nil {
 		return err
 	}
-	time.Sleep(5 * time.Second) // let the control plane finish with the new Pods
+	// Let the control plane finish with the new objects.
+	time.Sleep(5*time.Second + time.Duration(r.Size)*10*time.Millisecond)
 
-	o := &operator{lab: l, namespace: ns}
+	o := &operator{lab: l, namespace: ns, manifest: manifest}
 	if r.Scenario == "model" {
 		model, err := l.startModel(ctx, ns)
 		if err != nil {
@@ -299,6 +303,7 @@ func (l *lab) measure(ctx context.Context, r *result, deadline time.Duration) (e
 			return err
 		}
 		time.Sleep(5 * time.Second)
+		r.IdleMemoryMiB = round(o.process(ctx)["VmRSS:"] / 1024)
 		if start, err = l.snapshot(ctx, o); err != nil {
 			return err
 		}
@@ -423,6 +428,31 @@ func (l *lab) remove(namespace *corev1.Namespace) error {
 		err := l.client.Get(ctx, client.ObjectKeyFromObject(namespace), &corev1.Namespace{})
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
+}
+
+// deploy creates a Deployment that has been rolled out before.
+func (l *lab) deploy(ctx context.Context, namespace, name, image string) error {
+	deployment := workload(namespace, name, image)
+	if err := l.client.Create(ctx, deployment); err != nil {
+		return err
+	}
+	for i := range oldRevisions {
+		revision, replicas := fmt.Sprintf("old%d", i), int32(0)
+		rs := &appsv1.ReplicaSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name + "-" + revision, Namespace: namespace, Annotations: map[string]string{"deployment.kubernetes.io/revision": fmt.Sprint(i + 1)},
+				Labels:          map[string]string{"app": name, appsv1.DefaultDeploymentUniqueLabelKey: revision},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(deployment, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+			},
+			Spec: appsv1.ReplicaSetSpec{Replicas: &replicas, Template: *workload(namespace, name, "registry.example/app:0."+fmt.Sprint(i)).Spec.Template.DeepCopy()},
+		}
+		rs.Spec.Selector = &metav1.LabelSelector{MatchLabels: rs.Labels}
+		rs.Spec.Template.Labels = rs.Labels
+		if err := l.client.Create(ctx, rs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // workload is a Deployment with one simulated Pod and about as much

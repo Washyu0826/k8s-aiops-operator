@@ -41,6 +41,7 @@ type result struct {
 	// Explained is from a failure to the model's answer, in the model scenario.
 	Explained *spread `json:"explained,omitempty"`
 
+	IdleMemoryMiB float64 `json:"idleMemoryMiB"` // before anything fails; not in the image scenario
 	PeakMemoryMiB float64 `json:"peakMemoryMiB"`
 	Restarts      int     `json:"restarts"`
 	StoppedFor    string  `json:"stoppedFor,omitempty"` // why the operator last restarted
@@ -69,7 +70,7 @@ func round(v float64) float64 {
 }
 
 func main() {
-	operators := flag.String("operators", "ai-operator:dev", "Comma-separated operator images to compare, loaded into the cluster")
+	operators := flag.String("operators", "ai-operator:dev", "Comma-separated operator images to compare, loaded into the cluster, each optionally with its manifest: image=path")
 	scenarios := flag.String("scenarios", "crash,image", "Comma-separated scenarios: crash, image, model")
 	sizes := flag.String("sizes", "100,500,1000", "Comma-separated numbers of Deployments that fail")
 	rounds := flag.Int("rounds", 1, "How often to repeat everything")
@@ -105,8 +106,12 @@ func run(ctx context.Context, operators, scenarios, sizes []string, rounds int, 
 					return err
 				}
 				for _, operator := range operators {
-					r := result{Operator: operator, Scenario: scenario, Size: size, Round: n}
-					if err := lab.measure(ctx, &r, deadline); err != nil {
+					image, manifest, ok := strings.Cut(operator, "=")
+					if !ok {
+						manifest = "deployment.yaml"
+					}
+					r := result{Operator: image, Scenario: scenario, Size: size, Round: n}
+					if err := lab.measure(ctx, &r, manifest, deadline); err != nil {
 						r.Error = err.Error()
 					}
 					results = append(results, r)
@@ -133,7 +138,7 @@ func run(ctx context.Context, operators, scenarios, sizes []string, rounds int, 
 func table(results []result) string {
 	var b strings.Builder
 	b.WriteString("\n| Operator | Scenario | Failures | Noticed p50 / p95 / max (s) | Missed | Repaired p50 / p95 / max (s) | Results | " +
-		"Operator CPU (s) | Peak memory (MiB) | Requests per failure | API server CPU (s) | Event lists (ms each) | Steady CPU (cores) | Steady requests/s | Restarts |\n")
+		"Operator CPU (s) | Idle / peak memory (MiB) | Requests per failure | API server CPU (s) | Event lists (ms each) | Steady CPU (cores) | Steady requests/s | Restarts |\n")
 	b.WriteString(strings.Repeat("|---", 15) + "|\n")
 	for _, r := range results {
 		repaired, outcome := "", ""
@@ -149,9 +154,9 @@ func table(results []result) string {
 		if r.Error != "" {
 			outcome += " " + r.Error
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d | %.1f / %.1f / %.1f | %d | %s | %s | %.1f | %.0f | %.1f | %.1f | %.1f | %.3f | %.1f | %d %s |\n",
+		fmt.Fprintf(&b, "| %s | %s | %d | %.1f / %.1f / %.1f | %d | %s | %s | %.1f | %.0f / %.0f | %.1f | %.1f | %.1f | %.3f | %.1f | %d %s |\n",
 			r.Operator, r.Scenario, r.Size, r.Noticed.P50, r.Noticed.P95, r.Noticed.Max, r.Missed, repaired, outcome,
-			r.Storm.OperatorCPU, r.PeakMemoryMiB, r.Storm.Requests/float64(r.Size), r.Storm.APIServerCPU, r.Storm.EventListMillis,
+			r.Storm.OperatorCPU, r.IdleMemoryMiB, r.PeakMemoryMiB, r.Storm.Requests/float64(r.Size), r.Storm.APIServerCPU, r.Storm.EventListMillis,
 			r.Steady.OperatorCPU/max(r.Steady.Seconds, 1), r.Steady.Requests/max(r.Steady.Seconds, 1), r.Restarts, r.StoppedFor)
 	}
 	return b.String()

@@ -150,7 +150,7 @@ func liveMemory(t *testing.T, c client.Client) v1.MemoryResources {
 func TestExecuteIncreasesLimitAndScaledRequest(t *testing.T) {
 	c := testClient(t, memoryDeployment("32Mi", "16Mi"), diagnosedReplicaSet(memoryDeployment("32Mi", "16Mi")),
 		oomPod("web-abc-1", "pod-1", time.Now()), approvedMemorySuggestion())
-	got := reconcileFix(t, &RemediationReconciler{Client: c}, approvedMemorySuggestion())
+	got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c}, approvedMemorySuggestion())
 	if got.Status.Phase != v1.PhaseVerifying {
 		t.Fatalf("phase=%s: %s", got.Status.Phase, got.Status.Message)
 	}
@@ -180,7 +180,7 @@ func TestRunningBetweenOOMKillsStillCountsAsFailing(t *testing.T) {
 			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 			c := testClient(t, memoryDeployment("32Mi", "16Mi"), diagnosedReplicaSet(memoryDeployment("32Mi", "16Mi")),
 				pod, approvedMemorySuggestion())
-			got := reconcileFix(t, &RemediationReconciler{Client: c, Now: func() time.Time { return now }}, approvedMemorySuggestion())
+			got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c, Now: func() time.Time { return now }}, approvedMemorySuggestion())
 			if got.Status.Phase != tc.wantPhase {
 				t.Fatalf("phase=%s (%s), want %s", got.Status.Phase, got.Status.Message, tc.wantPhase)
 			}
@@ -207,7 +207,7 @@ func TestExecuteRefusesMemoryChangeThatNoLongerApplies(t *testing.T) {
 			objects := append([]client.Object{tc.deployment, replicaSetFixture("default", "web-abc", "web", "deploy-1"),
 				oomPod("web-abc-1", "pod-1", time.Now()), approvedMemorySuggestion()}, tc.extra...)
 			c := testClient(t, objects...)
-			got := reconcileFix(t, &RemediationReconciler{Client: c}, approvedMemorySuggestion())
+			got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c}, approvedMemorySuggestion())
 			if got.Status.Phase != v1.PhaseFailed || !strings.Contains(got.Status.Message, tc.want) {
 				t.Fatalf("got %s: %s, want Failed mentioning %q", got.Status.Phase, got.Status.Message, tc.want)
 			}
@@ -239,7 +239,7 @@ func TestFailureBudgetLocksWorkload(t *testing.T) {
 			objects := append([]client.Object{memoryDeployment("32Mi", "16Mi"), replicaSetFixture("default", "web-abc", "web", "deploy-1"),
 				oomPod("web-abc-1", "pod-1", now), approvedMemorySuggestion()}, tc.history...)
 			c := testClient(t, objects...)
-			got := reconcileFix(t, &RemediationReconciler{Client: c, Now: func() time.Time { return now }}, approvedMemorySuggestion())
+			got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c, Now: func() time.Time { return now }}, approvedMemorySuggestion())
 			if locked := got.Status.Phase == v1.PhaseFailed && strings.Contains(got.Status.Message, "locked"); locked != tc.locked {
 				t.Fatalf("locked=%v, want %v (%s: %s)", locked, tc.locked, got.Status.Phase, got.Status.Message)
 			}
@@ -276,7 +276,7 @@ func TestMemoryChangeResolvesOnlyAfterObservationWindow(t *testing.T) {
 	healthy := deploymentPod("web-abc-2", "pod-2", "web-abc", "abc", corev1.ContainerState{Running: &corev1.ContainerStateRunning{}})
 	c := testClient(t, readyMemoryDeployment(), replicaSetFixture("default", "web-abc", "web", "deploy-1"), healthy, verifyingMemorySuggestion(nil))
 	now := start
-	r := &RemediationReconciler{Client: c, Now: func() time.Time { return now }}
+	r := &RemediationReconciler{Client: c, Live: c, Now: func() time.Time { return now }}
 
 	got := reconcileFix(t, r, verifyingMemorySuggestion(nil))
 	if got.Status.Phase != v1.PhaseVerifying || got.Status.RolloutReadyAt == nil {
@@ -298,7 +298,7 @@ func TestOOMDuringObservationRollsBackMemory(t *testing.T) {
 	pod := oomPod("web-abc-2", "pod-2", readyAt.Add(2*time.Minute))
 	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 	c := testClient(t, readyMemoryDeployment(), replicaSetFixture("default", "web-abc", "web", "deploy-1"), pod, verifyingMemorySuggestion(&readyAt))
-	r := &RemediationReconciler{Client: c, Now: func() time.Time { return readyAt.Add(3 * time.Minute) }}
+	r := &RemediationReconciler{Client: c, Live: c, Now: func() time.Time { return readyAt.Add(3 * time.Minute) }}
 
 	got := reconcileFix(t, r, verifyingMemorySuggestion(&readyAt))
 	if got.Status.Phase != v1.PhaseRolledBack || !strings.Contains(got.Status.Message, "OOMKilled again") {
@@ -315,7 +315,7 @@ func TestOOMBeforeObservationWindowIsIgnored(t *testing.T) {
 	pod := oomPod("web-abc-1", "pod-1", readyAt.Add(-time.Minute))
 	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 	c := testClient(t, readyMemoryDeployment(), replicaSetFixture("default", "web-abc", "web", "deploy-1"), pod, verifyingMemorySuggestion(&readyAt))
-	r := &RemediationReconciler{Client: c, Now: func() time.Time { return readyAt.Add(time.Minute) }}
+	r := &RemediationReconciler{Client: c, Live: c, Now: func() time.Time { return readyAt.Add(time.Minute) }}
 	if got := reconcileFix(t, r, verifyingMemorySuggestion(&readyAt)); got.Status.Phase != v1.PhaseVerifying {
 		t.Fatalf("an OOM from before the window must not fail verification, got %s: %s", got.Status.Phase, got.Status.Message)
 	}
@@ -331,7 +331,7 @@ func TestTemplateWithoutRequestStaysWithoutRequestThroughRollback(t *testing.T) 
 	fix.Spec.Memory = &v1.MemoryResources{Limit: "32Mi", Request: "32Mi"} // as seen on the Pod
 	fix.Status.Approval.Memory = &v1.MemoryResources{Limit: "48Mi", Request: "48Mi"}
 	c := testClient(t, deployment, diagnosedReplicaSet(deployment), oomPod("web-abc-1", "pod-1", time.Now()), fix)
-	r := &RemediationReconciler{Client: c}
+	r := &RemediationReconciler{Client: c, Live: c}
 
 	got := reconcileFix(t, r, fix)
 	if got.Status.Phase != v1.PhaseVerifying {
@@ -359,7 +359,7 @@ func TestTemplateWithoutRequestStaysWithoutRequestThroughRollback(t *testing.T) 
 func TestLimitFromLimitRangeDefaultIsNotPatched(t *testing.T) {
 	deployment := deploymentFixture("default", "web", 3, "app:v1") // no resources in the template
 	c := testClient(t, deployment, replicaSetFixture("default", "web-abc", "web", "deploy-1"), oomPod("web-abc-1", "pod-1", time.Now()), approvedMemorySuggestion())
-	got := reconcileFix(t, &RemediationReconciler{Client: c}, approvedMemorySuggestion())
+	got := reconcileFix(t, &RemediationReconciler{Client: c, Live: c}, approvedMemorySuggestion())
 	if got.Status.Phase != v1.PhaseFailed || !strings.Contains(got.Status.Message, "LimitRange default") {
 		t.Fatalf("got %s: %s", got.Status.Phase, got.Status.Message)
 	}

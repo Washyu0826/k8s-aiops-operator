@@ -136,7 +136,8 @@ type deploymentWrite struct {
 type world struct {
 	sc     scenario
 	api    *apiServer
-	client *simClient
+	client *simClient // through the cache, like the operator's usual reads
+	live   *simClient // straight from the API server
 	faults []fault
 
 	trace     []apiCall
@@ -174,6 +175,7 @@ func newWorld(sc scenario, faults ...fault) *world {
 		}
 		return w.api.head()
 	}}
+	w.live = &simClient{api: w.api, call: w.call, live: true, view: func(string) int { return w.api.head() }}
 	_ = w.api.create(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}, Status: corev1.NodeStatus{
 		Conditions: []corev1.NodeCondition{{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionFalse}},
 	}})
@@ -305,7 +307,7 @@ func (w *world) play() {
 	if w.reviewOnly {
 		return
 	}
-	w.remediate(ctx, &RemediationReconciler{Client: w.client, Now: now, MemorySoak: time.Minute})
+	w.remediate(ctx, &RemediationReconciler{Client: w.client, Live: w.live, Now: now, MemorySoak: time.Minute})
 }
 
 // remediate repeats while something was written, because each write triggers

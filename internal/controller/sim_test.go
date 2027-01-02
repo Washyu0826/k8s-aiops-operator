@@ -205,6 +205,7 @@ type simClient struct {
 	// kind are served from.
 	call func(op apiCall, do func() error) error
 	view func(kind string) int
+	live bool // an uncached reader
 }
 
 type apiCall struct {
@@ -216,29 +217,72 @@ func (c apiCall) String() string { return c.verb + " " + c.kind + " " + c.name }
 
 func (c *simClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	kind := kindOf(obj)
+	metadata, only := obj.(*metav1.PartialObjectMetadata)
+	if only {
+		kind = metadata.Kind
+	}
+	c.cacheable(kind, only)
 	return c.call(apiCall{"get", kind, key.Name}, func() error {
 		found := c.api.get(c.view(kind), kind, key)
 		if found == nil {
 			return apierrors.NewNotFound(schema.GroupResource{Resource: kind}, key.Name)
 		}
-		reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(found.DeepCopyObject()).Elem())
+		if only {
+			*metadata = metadataOf(found)
+			return nil
+		}
+		reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(c.copyOf(found)).Elem())
 		return nil
 	})
 }
 
 func (c *simClient) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	kind := kindOf(list)
+	metadata, only := list.(*metav1.PartialObjectMetadataList)
+	if only {
+		kind = metadata.Kind
+	}
 	kind = kind[:len(kind)-len("List")]
+	c.cacheable(kind, only)
 	options := (&client.ListOptions{}).ApplyOptions(opts)
 	return c.call(apiCall{"list", kind, ""}, func() error {
 		var items []runtime.Object
 		for _, obj := range c.api.list(c.view(kind), kind) {
-			if options.LabelSelector == nil || options.LabelSelector.Matches(labels.Set(obj.GetLabels())) {
-				items = append(items, obj.DeepCopyObject())
+			if options.LabelSelector != nil && !options.LabelSelector.Matches(labels.Set(obj.GetLabels())) {
+				continue
 			}
+			if only {
+				metadata.Items = append(metadata.Items, metadataOf(obj))
+				continue
+			}
+			items = append(items, c.copyOf(obj))
+		}
+		if only {
+			return nil
 		}
 		return meta.SetList(list, items)
 	})
+}
+
+func metadataOf(obj client.Object) metav1.PartialObjectMetadata {
+	return *meta.AsPartialObjectMetadata(obj.DeepCopyObject().(client.Object))
+}
+
+// copyOf is the object as the reader has it: the cache trims Pods.
+func (c *simClient) copyOf(obj client.Object) runtime.Object {
+	out := obj.DeepCopyObject()
+	if !c.live {
+		_, _ = trimPod(out)
+	}
+	return out
+}
+
+// cacheable stops reads that the real cache cannot answer: it has the metadata
+// of ReplicaSets and nothing else of them.
+func (c *simClient) cacheable(kind string, metadataOnly bool) {
+	if !c.live && kind == "ReplicaSet" && !metadataOnly {
+		panic("a whole ReplicaSet was read through the cache")
+	}
 }
 
 func (c *simClient) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {

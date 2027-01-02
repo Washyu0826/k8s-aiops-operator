@@ -19,16 +19,18 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// operator is the Deployment of deployment.yaml, with its limits.
+// operator is one version of the operator, installed with its own manifest and
+// therefore its own limits.
 type operator struct {
 	*lab
 	namespace string
+	manifest  string // path of its Deployment
 	modelURL  string // of the stand-in for a model, if the scenario has one
 }
 
 // start returns when the operator's container started.
 func (o *operator) start(ctx context.Context, image string) (time.Time, error) {
-	raw, err := os.ReadFile("deployment.yaml")
+	raw, err := os.ReadFile(o.manifest)
 	if err != nil {
 		return time.Time{}, err
 	}

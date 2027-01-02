@@ -37,6 +37,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # The Go runtime does not know the memory limit below. This makes it
+            # collect garbage harder instead of growing past it. Change both together.
+            - name: GOMEMLIMIT
+              value: 230MiB
             # Optional: without either Secret the operator runs rule-based diagnosis
             # only. With both, LLM_PROVIDER (zhipu or qwen) must choose one.
             - name: ZHIPU_API_KEY

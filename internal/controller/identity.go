@@ -65,7 +65,7 @@ func resolveWorkload(ctx context.Context, c client.Reader, pod *corev1.Pod) (v1.
 	}
 	switch ref.Kind {
 	case "ReplicaSet":
-		rs := &appsv1.ReplicaSet{}
+		rs := replicaSetMetadata()
 		if err := c.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: ref.Name}, rs); err != nil {
 			if apierrors.IsNotFound(err) {
 				return v1.WorkloadRef{}, errWorkloadPending

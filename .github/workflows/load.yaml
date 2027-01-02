@@ -6,15 +6,18 @@ permissions:
   contents: read
 jobs:
   load:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: model
-            args: -scenarios model -sizes 100 -operators ai-operator:before,ai-operator:after
+          - {name: compare-1, args: "-scenarios crash,image -sizes 100,500,1000", both: true}
+          - {name: limit, args: "-scenarios crash,image -sizes 2000", both: true}
+          - {name: beyond, args: "-scenarios crash,image -sizes 4000", both: false}
+          - {name: model, args: "-scenarios model -sizes 100", both: true}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -31,13 +34,14 @@ jobs:
         run: load/cluster/setup.sh ai-operator:before ai-operator:after
       - name: Measure
         run: |
-          go run ./load ${{ matrix.args }} | tee summary.txt
+          go run ./load ${{ matrix.args }} -operators "${{ matrix.both && 'ai-operator:before=../before/deployment.yaml,' || '' }}ai-operator:after" | tee summary.txt
           sed -n '/^| Operator/,$p' summary.txt >> "$GITHUB_STEP_SUMMARY"
       - name: State of the cluster
-        if: failure()
+        if: always()
         run: |
+          free -m; df -h /
           kubectl get pods -A | grep -v '^load-' | head -40
-          kubectl -n kube-system logs deployment/kwok-controller --tail=40
+          kubectl -n kube-system logs deployment/kwok-controller --tail=20
       - uses: actions/upload-artifact@v4
         if: always()
         with:
